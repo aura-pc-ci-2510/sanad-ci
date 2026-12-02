@@ -40,9 +40,7 @@ async function loadState() {
   S.envs.forEach((n) => { const b = document.createElement("button"); b.className = "envitem" + (n === env ? " on" : ""); b.textContent = n; b.onclick = () => { env = n; closeDrawer(); loadState().then(loadEnv); }; el.appendChild(b); });
   $("lang").innerHTML = "";
   S.languages.forEach((l) => { const o = new Option(l.name, l.code); o.selected = l.code === S.config.language; $("lang").add(o); });
-  $("prov").innerHTML = "";
-  Object.keys(S.config.providers).forEach((p) => { const o = new Option(p, p); o.selected = p === S.config.provider; $("prov").add(o); });
-  fillProv();
+  drawChain();
   const gb = $("guidebody"); gb.innerHTML = "";
   [1, 2, 3, 4, 5, 6].forEach((n) => { const w = document.createElement("div"); w.className = "gcard"; const t = document.createElement("b"); t.textContent = tr("g" + n + "_t"); const p = document.createElement("p"); p.textContent = tr("g" + n); w.append(t, p); gb.appendChild(w); });
   const tl = $("toollist"); tl.innerHTML = "";
@@ -53,10 +51,44 @@ async function loadState() {
   });
 }
 
-function fillProv() {
-  const p = S.config.providers[$("prov").value] || {};
-  $("burl").value = p.base_url || ""; $("model").value = p.model || ""; $("key").value = "";
-  $("keyflag").textContent = p.has_key ? tr("key_saved") : "";
+let CH = [];
+function drawChain() {
+  CH = S.config.chain.map((c) => ({name: c.name, enabled: c.enabled, key: "", clear: false}));
+  renderChain();
+}
+function renderChain() {
+  const box = $("chain"); box.innerHTML = "";
+  const el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
+  CH.forEach((c, i) => {
+    const p = S.config.providers[c.name] || {};
+    const row = el("div", "prow" + (c.enabled ? "" : " off"));
+    const top = el("div", "ptop");
+    const cb = el("input"); cb.type = "checkbox"; cb.checked = c.enabled; cb.title = tr("enabled"); cb.onchange = () => { c.enabled = cb.checked; renderChain(); };
+    const nm = el("b", "", (i + 1) + ". " + c.name);
+    const st = el("span", "muted", (p.has_key || c.key) ? tr("ready") : (p.usable ? tr("ready") : tr("skipped")));
+    const up = el("button", "mini", "\u2191"), dn = el("button", "mini", "\u2193");
+    up.title = tr("up"); dn.title = tr("down"); up.disabled = i === 0; dn.disabled = i === CH.length - 1;
+    up.onclick = () => { [CH[i - 1], CH[i]] = [CH[i], CH[i - 1]]; renderChain(); };
+    dn.onclick = () => { [CH[i + 1], CH[i]] = [CH[i], CH[i + 1]]; renderChain(); };
+    top.append(cb, nm, st, up, dn);
+    const key = el("input"); key.type = "password"; key.dir = "ltr"; key.autocomplete = "off"; key.value = c.key;
+    key.placeholder = p.has_key ? tr("key_saved") : tr("key_ph"); key.oninput = () => { c.key = key.value; c.clear = false; };
+    const model = el("input"); model.dir = "ltr"; model.value = c.model != null ? c.model : (p.model || ""); model.oninput = () => { c.model = model.value; };
+    const burl = el("input"); burl.dir = "ltr"; burl.value = c.base_url != null ? c.base_url : (p.base_url || ""); burl.oninput = () => { c.base_url = burl.value; };
+    const test = el("button", "mini wide", tr("test")), res = el("span", "muted tres", "");
+    test.onclick = async () => {
+      res.textContent = tr("testing");
+      const r = await api("/api/provider/test", {name: c.name, api_key: c.key, model: model.value, base_url: burl.value});
+      res.textContent = r.ok ? tr("test_ok").replace("{ms}", r.ms) : tr("test_fail").replace("{err}", r.error === "no key" ? tr("no_key") : (r.error || "") + (r.models ? " | " + r.models.join(", ") : ""));
+      res.className = "tres " + (r.ok ? "good" : "bad");
+    };
+    const rm = el("button", "mini", tr("remove_key")); rm.hidden = !p.has_key;
+    rm.onclick = () => { c.clear = true; c.key = ""; rm.hidden = true; key.placeholder = tr("key_ph"); };
+    const det = el("details"); det.append(el("summary", "", tr("details")), el("label", "", tr("base_url")), burl, el("label", "", tr("model")), model);
+    row.append(top, key, el("div", "pact", ""), det);
+    row.children[2].append(test, rm, res);
+    box.appendChild(row);
+  });
 }
 
 async function loadEnv() {
@@ -160,10 +192,17 @@ $("saveenv").onclick = async () => {
   $("envmsg").textContent = tr("saved");
 };
 $("lang").onchange = async () => { await api("/api/config", {language: $("lang").value}); await loadState(); loadEnv(); };
-$("prov").onchange = fillProv;
 $("savecfg").onclick = async () => {
-  const p = $("prov").value;
-  await api("/api/config", {provider: p, providers: {[p]: {base_url: $("burl").value, model: $("model").value, api_key: $("key").value}}});
+  const providers = {}, clear = [];
+  CH.forEach((c) => {
+    const pv = {};
+    if (c.key) pv.api_key = c.key;
+    if (c.model != null) pv.model = c.model;
+    if (c.base_url != null) pv.base_url = c.base_url;
+    if (Object.keys(pv).length) providers[c.name] = pv;
+    if (c.clear) clear.push(c.name);
+  });
+  await api("/api/config", {chain: CH.map((c) => ({name: c.name, enabled: c.enabled})), providers, clear_keys: clear});
   await loadState(); $("cfgmsg").textContent = tr("saved");
 };
 (async () => {

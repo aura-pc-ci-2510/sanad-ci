@@ -62,3 +62,16 @@ html[dir=ltr] #drawer{transform:translateX(-100%);border-radius:0 24px 24px 0}
 .envitem{display:block;width:100%;text-align:start;background:none;color:var(--ink);border-radius:14px;padding:10px 14px;margin:2px 0}
 .envitem:hover{background:#2d2f31}.envitem.on{background:#2a3a6b;color:#8ab4f8}
 @media(max-width:700px){#status{display:none}.tl{grid-template-columns:100px 60px 1fr;font-size:13px}#welcome h1{font-size:26px}}
+
+.prow{border:1px solid var(--line,#2a2f3a);border-radius:12px;padding:10px;margin:8px 0;display:grid;gap:8px}
+.prow.off{opacity:.55}
+.ptop{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ptop b{flex:1;min-width:6em}
+.prow input[type=password],.prow details input{width:100%;box-sizing:border-box}
+.pact{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.mini{padding:4px 10px;min-width:34px}
+.tres{font-size:.85em;overflow-wrap:anywhere}
+.tres.good{color:#2e9e5b}.tres.bad{color:#d4533b}
+.prow input[type=checkbox]{width:18px;height:18px;flex:none;display:inline-block;margin:0}
+.prow .mini{width:auto;flex:none}
+.prow .pact button{width:auto}

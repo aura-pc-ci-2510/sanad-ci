@@ -20,13 +20,13 @@ def is_busy(e: "ProviderError") -> bool:
     return e.status in (429, 500, 502, 503, 504) or e.status == 0
 
 
-def chat(p: dict, messages, tools=None, timeout=120, on_token=None):
+def chat(p: dict, messages, tools=None, timeout=120, on_token=None, retries=True):
     """One chat call with short automatic retries on HTTP 429/503 (honours Retry-After, capped at 8 s)."""
-    for i in range(len(BACKOFF) + 1):
+    for i in range((len(BACKOFF) if retries is True else int(retries)) + 1):
         try:
             return _chat_once(p, messages, tools, timeout, on_token)
         except ProviderError as e:
-            if e.status not in RETRY_CODES or i >= len(BACKOFF):
+            if e.status not in RETRY_CODES or i >= (len(BACKOFF) if retries is True else int(retries)):
                 raise
             time.sleep(min(8.0, max(BACKOFF[i], getattr(e, "retry_after", 0))))
 
@@ -125,3 +125,24 @@ def pick_flash(ids):
 def is_model_missing(e: "ProviderError") -> bool:
     t = str(e).lower()
     return e.status == 404 or (e.status in (400, 410) and any(k in t for k in ("no longer available", "not found", "does not exist", "not supported")))
+
+
+def next_provider_worthy(e: "ProviderError") -> bool:
+    """Errors where another provider may well succeed: busy, rate limited, gone model, bad key, unreachable."""
+    return is_busy(e) or is_model_missing(e) or e.status in (401, 403, 408)
+
+
+def test(p: dict, timeout=15) -> dict:
+    """Send one tiny message, no retries. Returns {ok, ms, model, error}."""
+    t = time.time()
+    try:
+        m = chat(p, [{"role": "user", "content": "hi"}], timeout=timeout, retries=False)
+        return {"ok": True, "ms": int((time.time() - t) * 1000), "model": p.get("model"), "reply": (m.get("content") or "")[:40]}
+    except ProviderError as e:
+        out = {"ok": False, "ms": int((time.time() - t) * 1000), "model": p.get("model"), "error": str(e)[:200], "status": e.status}
+        if is_model_missing(e):
+            try:
+                out["models"] = list_models(p)[:8]
+            except Exception:
+                pass
+        return out

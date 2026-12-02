@@ -50,21 +50,8 @@ def chrome():
 
 
 def shot_mobile(name, hash_, w=390, h=780):
-    """Headless Chrome enforces a minimum window width, so show the page inside an iframe of
-    phone width (390x780, a typical phone viewport) on a wrapper page. Media queries use the iframe width."""
-    wrap = OUT / (name + ".html")
-    wrap.write_text('<body style="margin:0;background:#888;display:flex;justify-content:center">'
-                    f'<iframe src="http://127.0.0.1:{PORT}/#{urllib.parse.quote(hash_, safe="=&")}" style="width:{w}px;height:{h}px;border:0;margin:10px;background:#fff;border-radius:18px"></iframe></body>',
-                    encoding="utf-8")
-    exe = chrome()
-    if not exe:
-        step("screenshot " + name, False, "no browser found")
-        return
-    f = OUT / f"{name}.png"
-    subprocess.run([exe, "--headless=new", "--disable-gpu", "--no-sandbox", f"--user-data-dir={tempfile.mkdtemp()}",
-                    "--window-size=800,820", "--virtual-time-budget=15000", f"--screenshot={f}", wrap.resolve().as_uri()],
-                   capture_output=True, timeout=90)
-    step("screenshot " + name, f.exists() and f.stat().st_size > 5000, f.name)
+    """Phone-sized window (390x780, a typical phone viewport), real viewport so media queries apply."""
+    shot(name, hash_, w=w, h=h)
 
 
 def shot(name, hash_="", w=1200, h=800):
@@ -128,12 +115,16 @@ try:
     dom = subprocess.run([chrome(), "--headless=new", "--disable-gpu", "--no-sandbox", f"--user-data-dir={tempfile.mkdtemp()}", "--virtual-time-budget=8000",
                           "--dump-dom", f"http://127.0.0.1:{PORT}/#env=%D8%B9%D9%85%D9%84&tab=chat"], capture_output=True, timeout=90).stdout.decode("utf-8", "replace")
     step("UI script runs (labels, history rendered)", "المحادثة" in dom and "write-file" in dom and 'dir="rtl"' in dom)
+    dom2 = subprocess.run([chrome(), "--headless=new", "--disable-gpu", "--no-sandbox", f"--user-data-dir={tempfile.mkdtemp()}", "--virtual-time-budget=8000",
+                           "--dump-dom", f"http://127.0.0.1:{PORT}/#lang=ar&env=%D8%B9%D9%85%D9%84&tab=settings"], capture_output=True, timeout=90).stdout.decode("utf-8", "replace")
+    step("settings shows provider chain (rows, password fields, test buttons)", dom2.count('class="prow') >= 4 and 'type="password"' in dom2 and "groq" in dom2 and dom2.count("mini wide") >= 4)
     shot("chat-ar", "env=عمل&tab=chat")
     shot("environments-ar", "env=عمل&tab=env", h=1000)
     shot("tools-ar", "env=عمل&tab=tools", h=1000)
     shot("settings-ar", "env=عمل&tab=settings")
     shot("guide-ar", "env=عمل&tab=guide")
     shot("chat-en-ltr", "env=عمل&tab=chat&lang=en")
+    shot_mobile("mobile-settings", "lang=ar&env=عمل&tab=settings")
     shot_mobile("mobile-ar", "lang=ar&env=عمل&tab=chat")
     report["ram_mb"]["after_use"] = api("/api/state")["ram_mb"]
     # server process memory from the OS side too

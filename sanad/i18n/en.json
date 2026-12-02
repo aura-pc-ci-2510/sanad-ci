@@ -66,5 +66,20 @@
   "chip2": "Search the web and summarise today's tech news",
   "chip3": "Remind me every 30 minutes to drink water",
   "model_switched": "Model {old} is no longer available, using {new}",
-  "provider_fallback": "provider {old} was busy, answered by {new}"
+  "provider_fallback": "(answered by {new} because {old} was unavailable)",
+  "providers_title": "Providers (in order)",
+  "providers_hint": "If the first provider fails, Sanad moves to the next one automatically. A provider without a key is skipped silently. Keys are saved on this device only.",
+  "test": "Test",
+  "testing": "Testing...",
+  "test_ok": "works ({ms} ms)",
+  "test_fail": "failed: {err}",
+  "no_key": "no key",
+  "enabled": "Enabled",
+  "up": "Up",
+  "down": "Down",
+  "key_ph": "paste the key here",
+  "remove_key": "Remove key",
+  "details": "Advanced",
+  "ready": "ready",
+  "skipped": "no key"
 }

@@ -33,23 +33,52 @@ class Agent:
             p["model"] = st["model"]
         return p
 
-    def _chat(self, prov, emit, msgs, specs, on_token=None):
-        """Call the provider (it retries 429/503 itself). If it is still busy or down, try the
-        configured fallback provider once."""
-        try:
-            return provider.chat(prov, msgs, specs, on_token=on_token)
-        except provider.ProviderError as e:
-            fb = self.cfg.get("fallback") or ""
-            if not provider.is_busy(e) or not fb or fb == prov.get("name") or prov.get("_fb"):
+    def _chat(self, st, emit, msgs, specs, on_token=None):
+        """Provider chain. Try each usable provider in order (pinned, then last working, then the
+        chain). Busy, rate limited, gone model, bad key or unreachable -> next provider. Providers
+        without a key never get here. Remembers the last working provider. Returns (message, prov)."""
+        names = config.order(self.cfg, st.get("provider") or "")
+        if not names:
+            raise provider.ProviderError("no provider with a key is set up (settings > providers)")
+        # "home" = the provider the user would expect to answer; a local model that is not running
+        # (keyless, e.g. ollama) does not count unless it answered last time
+        home = st.get("provider") or next((c["name"] for c in self.cfg["chain"] if c["name"] in names and (
+            c["name"] not in config.KEYLESS or c["name"] == self.cfg.get("last_ok"))), names[0])
+        started = []
+        tok = (lambda x: (started.append(1), emit("token", {"text": x})) and None) if on_token else None
+        last = None
+        for i, name in enumerate(names):
+            prov = config.provider(self.cfg, name)
+            if st.get("model") and name == home:
+                prov["model"] = st["model"]
+            try:
+                try:
+                    m = provider.chat(prov, msgs, specs, on_token=tok, retries=True if i == len(names) - 1 else 1)
+                except provider.ProviderError as e:
+                    m = self._recover_model(prov, e, st, msgs, specs, tok, emit)
+                    if m is None:
+                        raise
+            except provider.ProviderError as e:
+                e.prov = prov
+                last = e
+                if started or not provider.next_provider_worthy(e):
+                    raise
+                if i + 1 < len(names):
+                    if e.status == 0 and name in config.KEYLESS:   # local model not running: same as absent
+                        if home == name:
+                            home = names[i + 1]
+                    else:
+                        emit("notice", {"text": f"{name} failed ({e.status or 'unreachable'}), next provider"})
+                    continue
                 raise
-            p2 = config.provider(self.cfg, fb)
-            if not p2.get("base_url") or not p2.get("model"):
-                raise
-            p2["_fb"] = True
-            emit("notice", {"text": f"provider {prov.get('name')} busy, using {fb}"})
-            m = provider.chat(p2, msgs, specs, on_token=on_token)
-            m["content"] = (m.get("content") or "") if m.get("tool_calls") else f"({i18n.t(self.lang, 'provider_fallback', old=prov.get('name'), new=fb)})\n" + (m.get("content") or "")
-            return m
+            if name != self.cfg.get("last_ok") or time.time() - float(self.cfg.get("last_ok_ts") or 0) > 60:
+                c2 = config.load(); c2["last_ok"] = name; c2["last_ok_ts"] = time.time(); config.save(c2)
+                self.cfg["last_ok"], self.cfg["last_ok_ts"] = name, c2["last_ok_ts"]
+            if name != home and not m.get("tool_calls"):
+                m["content"] = f"{i18n.t(self.lang, 'provider_fallback', old=home, new=name)}\n" + (m.get("content") or "")
+            emit("provider", {"name": name})
+            return m, prov
+        raise last
 
     def _model_hint(self, prov, e):
         if not provider.is_model_missing(e):
@@ -79,7 +108,7 @@ class Agent:
             config.save(cfg)
         emit("notice", {"text": f"model {old} unavailable, using {new}"})
         try:
-            m = self._chat(prov, emit, msgs, specs, on_token=(lambda x: emit("token", {"text": x})) if on_token else None)
+            m = provider.chat(prov, msgs, specs, on_token=on_token)
         except provider.ProviderError:
             return None
         m["content"] = (m.get("content") or "") if m.get("tool_calls") else f"({i18n.t(self.lang, 'model_switched', old=old, new=new)})\n" + (m.get("content") or "")
@@ -111,12 +140,10 @@ class Agent:
         answer = ""
         for _ in range(int(st.get("max_steps", 8))):
             try:
-                m = self._chat(prov, emit, msgs, specs, on_token=(lambda x: emit("token", {"text": x})) if on_token else None)
+                m, prov = self._chat(st, emit, msgs, specs, on_token=bool(on_token))
             except provider.ProviderError as e:
-                m = self._recover_model(prov, e, st, msgs, specs, on_token, emit)
-                if m is None:
-                    answer = i18n.t(self.lang, "provider_error", err=self._model_hint(prov, e))
-                    break
+                answer = i18n.t(self.lang, "provider_error", err=self._model_hint(getattr(e, "prov", prov), e))
+                break
             calls = m.get("tool_calls") or []
             content = m.get("content") or ""
             if not calls:

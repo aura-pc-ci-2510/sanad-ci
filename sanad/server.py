@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 from . import __version__
+from .core import provider as provider_mod
 from .core import config, envs, i18n, paths, registry, scheduler, sysinfo
 from .core.agent import Agent
 
@@ -239,7 +240,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True})
             if path == "/api/config":
                 cfg = config.load()
-                for k in ("language", "active_env", "provider", "fallback"):
+                for k in ("language", "active_env", "provider"):
                     if k in body:
                         cfg[k] = body[k]
                 for pn, pv in (body.get("providers") or {}).items():
@@ -249,8 +250,37 @@ class H(BaseHTTPRequestHandler):
                             cur[k] = pv[k]
                     if pv.get("api_key"):
                         cur["api_key"] = pv["api_key"]
+                if isinstance(body.get("chain"), list):
+                    seen, chain = set(), []
+                    for c in body["chain"]:
+                        n = c.get("name") if isinstance(c, dict) else None
+                        if n in cfg["providers"] and n not in seen:
+                            seen.add(n)
+                            chain.append({"name": n, "enabled": bool(c.get("enabled", True))})
+                    chain += [{"name": n, "enabled": True} for n in cfg["providers"] if n not in seen]
+                    cfg["chain"] = chain
+                for n in body.get("clear_keys") or []:
+                    if n in cfg["providers"]:
+                        cfg["providers"][n]["api_key"] = ""
                 config.save(cfg)
                 return self._send(200, {"ok": True})
+            if path == "/api/provider/test":
+                cfg = config.load()
+                n = body.get("name")
+                if n not in cfg["providers"]:
+                    return self._send(404, {"error": "unknown provider"})
+                p = config.provider(cfg, n)
+                for k in ("base_url", "model"):
+                    if body.get(k):
+                        p[k] = body[k]
+                if body.get("api_key"):
+                    p["api_key"] = body["api_key"]
+                local = n in config.KEYLESS or "localhost" in p.get("base_url", "") or "127.0.0.1" in p.get("base_url", "")
+                if not p.get("base_url") or not p.get("model"):
+                    return self._send(200, {"ok": False, "error": "not configured", "status": -1})
+                if not p["api_key"] and not local:
+                    return self._send(200, {"ok": False, "error": "no key", "status": -1})
+                return self._send(200, provider_mod.test(p))
         except (ConnectionError, _Gone):
             return
         except Exception as e:

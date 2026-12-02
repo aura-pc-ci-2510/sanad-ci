@@ -21,6 +21,7 @@ srv = ThreadingHTTPServer(("127.0.0.1", 0), mock_llm.H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 cfg = config.load()
 cfg["provider"] = "custom"
+cfg["chain"] = [{"name": "custom", "enabled": True}]
 cfg["providers"]["custom"].update(base_url=f"http://127.0.0.1:{srv.server_address[1]}/v1", model="mock")
 config.save(cfg)
 registry.load_plugins()
@@ -157,29 +158,64 @@ class T(unittest.TestCase):
         # pinned model with a flash model available still recovers (retry uses the listing)
         self.assertIn("gone-model", ask("gone2", "hello"))
 
-    def test_retry_503_429_and_fallback_provider(self):
+    def _chain(self, *items):
+        c = config.load(); c["chain"] = [{"name": n, "enabled": e} for n, e in items]
+        c["chain"] += [{"name": n, "enabled": False} for n in c["providers"] if n not in dict(items)]
+        c["last_ok"], c["last_ok_ts"] = "", 0
+        config.save(c); return c
+
+    def test_retry_503_429(self):
         from sanad.core import provider
         provider.BACKOFF[:] = [0, 0, 0]
+        self._chain(("custom", True))
+        for model in ("flaky-model", "limit-model"):  # 503 twice / 429 once, then success
+            envs.create("r_" + model)
+            e = envs.Env("r_" + model); s = e.settings(); s["model"] = model; e.save_settings(s)
+            self.assertIn("نموذج تجريبي", ask("r_" + model, "hello"))
+
+    def test_provider_chain(self):
+        from sanad.core import provider, provider as pv
+        provider.BACKOFF[:] = [0, 0, 0]
         base = config.load()["providers"]["custom"]["base_url"]
+        c = config.load()
+        c["providers"]["custom"]["model"] = "down-model"            # first in chain: always 503
+        c["providers"]["groq"].update(base_url=base, model="mock", api_key="k-groq")
+        c["providers"]["openrouter"].update(base_url=base, model="mock", api_key="k-or")
+        config.save(c)
         try:
-            for model in ("flaky-model", "limit-model"):  # 503 twice / 429 once, then success
-                envs.create("r_" + model)
-                e = envs.Env("r_" + model); s = e.settings(); s["model"] = model; e.save_settings(s)
-                self.assertIn("نموذج تجريبي", ask("r_" + model, "hello"))
-            # permanently down main provider -> second provider answers and says so
-            c = config.load()
-            c["providers"]["groq"].update({"base_url": base, "model": "mock"})
-            c["fallback"] = "groq"; config.save(c)
-            envs.create("r_down")
-            e = envs.Env("r_down"); s = e.settings(); s["model"] = "down-model"; e.save_settings(s)
-            res = ask("r_down", "hello")
-            self.assertIn("groq", res)
-            self.assertIn("نموذج تجريبي", res)
-            # no fallback configured -> clean error, no crash
-            c = config.load(); c["fallback"] = ""; config.save(c)
-            self.assertIn("503", ask("r_down", "hello"))
+            # gemini has no key -> skipped silently; custom is down -> groq answers, with a short Arabic note
+            self._chain(("gemini", True), ("custom", True), ("groq", True), ("openrouter", True))
+            events = []
+            res = Agent("chain1", "ar").ask("hello", on_event=lambda k, d: events.append((k, d)))
+            self.assertIn("groq", res); self.assertIn("نموذج تجريبي", res); self.assertNotIn("gemini", res)
+            self.assertEqual(config.load()["last_ok"], "groq")
+            self.assertIn(("provider", {"name": "groq"}), events)
+            # remembered: groq goes first now, no failed attempt on custom
+            self.assertEqual(config.order(config.load())[0], "groq")
+            # disabled providers are skipped
+            self._chain(("custom", True), ("groq", False), ("openrouter", True))
+            self.assertIn("openrouter", ask("chain2", "hello"))
+            # everything down -> clean error
+            self._chain(("custom", True))
+            self.assertIn("503", ask("chain3", "hello"))
+            # reorder + sticky expiry
+            c = self._chain(("custom", True), ("groq", True))
+            c["last_ok"], c["last_ok_ts"] = "groq", 1000
+            self.assertEqual(config.order(c, now=1100)[0], "groq")
+            self.assertEqual(config.order(c, now=1000 + config.STICKY_SECONDS + 5)[0], "custom")
+            self.assertEqual(config.order(c, pinned="groq", now=1000 + 99999)[0], "groq")
+            # test button backend
+            self.assertTrue(pv.test(config.provider(c, "groq"))["ok"])
+            bad = pv.test(config.provider(c, "custom"))
+            self.assertFalse(bad["ok"]); self.assertEqual(bad["status"], 503)
+            # old single-provider configs migrate into the chain
+            (config._file()).write_text(json.dumps({"provider": "groq", "providers": {}}), encoding="utf-8")
+            self.assertEqual(config.load()["chain"][0]["name"], "groq")
         finally:
-            c = config.load(); c["fallback"] = ""; config.save(c)
+            c = config.load(); c["providers"]["custom"]["model"] = "mock"
+            c["chain"] = [{"name": "custom", "enabled": True}]; c["provider"] = "custom"; c["last_ok"] = ""
+            c["providers"]["custom"]["base_url"] = base
+            config.save(c)
 
     def test_client_gone_is_quiet(self):
         import socket, threading
