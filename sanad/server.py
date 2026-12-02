@@ -142,7 +142,8 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/ollama":
             cfg = config.load()
             st = provider_mod.ollama_status(config.provider(cfg, "ollama").get("base_url") or "http://127.0.0.1:11434/v1", fresh=True)
-            return self._send(200, {**st, "model": cfg["providers"]["ollama"].get("model", "")})
+            ps = provider_mod.ollama_ps(config.provider(cfg, "ollama").get("base_url") or "http://127.0.0.1:11434/v1") if st["state"] != "not_running" else []
+            return self._send(200, {**st, "loaded": ps, "model": cfg["providers"]["ollama"].get("model", "")})
         if u.path == "/v1/models":
             ids = ["sanad"] + ["sanad:" + n for n in envs.list_envs()]
             return self._send(200, {"object": "list", "data": [{"id": i, "object": "model", "owned_by": "sanad"} for i in ids]})

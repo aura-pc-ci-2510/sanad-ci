@@ -60,6 +60,7 @@ async function ollamaBlock(box, c, modelInput) {
     const line = el("div", "ostatus " + (o.state === "running" ? "good" : "bad"));
     line.textContent = o.state === "running" ? tr("ollama_ok") : tr("ollama_" + (o.state === "not_running" ? "not_running" : "no_model")).replace("{cmd}", "");
     box.appendChild(line);
+    if (o.loaded && o.loaded.length) { const ld = el("div", "muted", "RAM: " + o.loaded.map((m) => m.name + " " + m.size_mb + " MB").join(", ")); ld.dir = "ltr"; box.appendChild(ld); }
     if (o.state === "no_model") {
       const code = el("code", "", o.pull); code.dir = "ltr";
       const cp = el("button", "mini", tr("copy"));

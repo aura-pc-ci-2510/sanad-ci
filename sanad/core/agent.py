@@ -27,6 +27,9 @@ LITE_SYSTEM = {
 }
 
 
+PROMPT_CAP = 1500   # estimated tokens (chars/2.5, generous) for a small local model
+
+
 def lite_specs(specs, enabled):
     """Small local models: few tools with one-line descriptions (a user-chosen tool list wins)."""
     keep = [s for s in specs if enabled or s["function"]["name"] in LITE_TOOLS]
@@ -101,7 +104,7 @@ class Agent:
                 bo = {**booster.DEFAULT, **(self.cfg.get("booster") or {})}
                 if bo["auto_ctx"]:
                     ctx = booster.auto_ctx(msgs_c, specs_c, prov["max_tokens"], int(bo["max_ctx"]))
-                prov["extra_body"] = {"keep_alive": o.get("keep_alive", "5m"), "options": {"num_ctx": ctx}}
+                prov["extra_body"] = {"keep_alive": o.get("keep_alive", "2m"), "options": {"num_ctx": ctx}}
                 self.last_ctx = ctx
             try:
                 try:
@@ -151,7 +154,12 @@ class Agent:
             sysmsg += self._related_memory(getattr(self, "_cur_text", ""))
         if not bo["prefix"]:
             sysmsg += f"\nTime: {time.strftime('%Y-%m-%d %H:%M')}."
-        return lite_msgs(msgs, sysmsg), specs_c
+        if getattr(self, "_chitchat", False):
+            specs_c = []
+            sysmsg = base
+        m2, s2 = booster.cap_prompt(lite_msgs(msgs, sysmsg), specs_c, PROMPT_CAP)
+        self.last_prompt_tokens = booster.est_tokens(m2, s2)
+        return m2, s2
 
     def _related_memory(self, text):
         try:
@@ -212,6 +220,7 @@ class Agent:
     def _turn(self, text, asker, emit, on_token, extra=""):
         """One model/tool loop for one request. Returns (answer, info)."""
         self._cur_text = text
+        self._chitchat = booster.is_chitchat(text)
         st = self.env.settings()
         prov = self._provider(st)
         enabled = st.get("enabled_tools") or None
@@ -228,6 +237,7 @@ class Agent:
         info = {"risky": False, "tools": []}
         retried = False
         self._used = []
+        seen, last_out, stop = {}, "", False
         for _ in range(int(st.get("max_steps", 8))):
             try:
                 m, prov = self._chat(st, emit, msgs, specs, on_token=bool(on_token))
@@ -238,22 +248,24 @@ class Agent:
             content = m.get("content") or ""
             if not calls:
                 allowed = {n: registry.TOOLS[n] for n in registry.TOOLS if not enabled or n in enabled}
-                pc = booster.parse_call(content, allowed) if bo["repair"] else None
-                if pc is None and not bo["repair"]:
+                if self._chitchat:
+                    allowed = {}
+                pc = booster.parse_call(content, allowed) if (bo["repair"] or "```" in content) else None
+                if pc is None and not bo["repair"] and allowed:
                     fb = FALLBACK.search(content)
                     if fb and fb.group(1) in allowed:
                         try:
                             pc = (fb.group(1), json.loads(fb.group(2) or "{}"), True)
                         except Exception:
                             pc = (fb.group(1), {}, True)
-                bad = pc is not None and (not pc[2] or not pc[0] or booster.missing_required(allowed[pc[0]], pc[1]))
+                bad = bo["repair"] and pc is not None and (not pc[2] or not pc[0] or booster.missing_required(allowed[pc[0]], pc[1]))
                 if bad and not retried:      # one strict retry with the exact format
                     retried = True
                     msgs.append({"role": "assistant", "content": content})
                     names_hint = pc[0] if pc and pc[0] else "calc"
                     msgs.append({"role": "user", "content": 'Wrong format. Reply with ONE line only: TOOL: ' + names_hint + ' {"arg": "value"}'})
                     continue
-                if pc is not None and not bad:
+                if pc is not None and pc[0] and pc[2] and not bad and not (pc[0] in allowed and booster.missing_required(allowed[pc[0]], pc[1])):
                     calls = [{"id": "fb", "function": {"name": pc[0], "arguments": json.dumps(pc[1], ensure_ascii=False)}, "_fb": True}]
             if not calls:
                 answer = content
@@ -268,6 +280,11 @@ class Agent:
                     args = json.loads(c["function"].get("arguments") or "{}")
                 except Exception:
                     args = {}
+                sig = name + json.dumps(args, sort_keys=True, ensure_ascii=False)
+                if sig in seen:      # loop guard: same tool, same arguments a second time -> stop
+                    answer = i18n.t(self.lang, "loop_stop") + " " + seen[sig][:300]
+                    stop = True
+                    break
                 emit("tool", {"name": name, "args": args})
                 info["tools"].append(name)
                 t = registry.TOOLS.get(name)
@@ -286,13 +303,21 @@ class Agent:
                         self._used.append(name)
                 if st.pop("_dirty", False):
                     self.env.save_settings(st)
+                seen[sig] = out
+                last_out = out
                 emit("result", {"name": name, "result": out[:500]})
                 if c.get("_fb"):
                     msgs.append({"role": "user", "content": f"RESULT of {name}: {out}"})
                 else:
                     msgs.append({"role": "tool", "tool_call_id": c.get("id", ""), "content": out})
+            if stop:
+                break
         else:
-            answer = i18n.t(self.lang, "too_many_steps")
+            # step limit: never a bare error. Give the last result, or the last model text.
+            tail = last_out or content
+            answer = (i18n.t(self.lang, "too_many_steps") + " " + tail[:300]).strip() if last_out else (content.strip() or i18n.t(self.lang, "too_many_steps"))
+            if self._chitchat:
+                answer = i18n.t(self.lang, "chitchat_fallback")
         return answer, info
 
     def _facts_sig(self):

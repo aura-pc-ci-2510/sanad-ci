@@ -7,7 +7,7 @@ const SL = {
     models: "النماذج والمزوّدون", gen: "الإنشاء", temperature: "الحرارة (الإبداع)", max_tokens: "أقصى طول للرد (0 = الافتراضي)",
     ollama: "ضبط Ollama", keep_alive: "إبقاء النموذج في الذاكرة", num_ctx: "حجم السياق", o_timeout: "مهلة الانتظار (ثانية)",
     free_ram: "حرّر الذاكرة الآن", freed: "تم التحرير", free_fail: "تعذّر (Ollama لا يعمل؟)",
-    ka_0: "تحرير فوري بعد كل رد", ka_1m: "دقيقة", ka_5m: "5 دقائق", ka_30m: "30 دقيقة", ka_1h: "ساعة", ka_inf: "دائمًا",
+    ka_0: "تحرير فوري بعد كل رد", ka_1m: "دقيقة", ka_2m: "دقيقتان", ka_5m: "5 دقائق", ka_30m: "30 دقيقة", ka_1h: "ساعة", ka_inf: "دائمًا",
     ollama_note: "الذاكرة أقل مع سياق أصغر ومدة بقاء أقصر. قد يتجاهل Ollama بعض هذه القيم في واجهة OpenAI.",
     booster: "المعزّز (نموذج صغير أسرع وأذكى)", b_route: "اختيار الأدوات المناسبة فقط (3 إلى 6)", b_fewshot: "أمثلة عربية قصيرة لكل أداة",
     b_memory: "ذاكرة ذات صلة فقط", b_prefix: "بداية ثابتة للطلب (إعادة استعمال ذاكرة الخادم)", b_auto_ctx: "حجم سياق تلقائي",
@@ -32,7 +32,7 @@ const SL = {
     models: "Models and providers", gen: "Generation", temperature: "Temperature (creativity)", max_tokens: "Max reply length (0 = default)",
     ollama: "Ollama tuning", keep_alive: "Keep model in memory", num_ctx: "Context size", o_timeout: "Timeout (seconds)",
     free_ram: "Free RAM now", freed: "Freed", free_fail: "Failed (is Ollama running?)",
-    ka_0: "Free right after each reply", ka_1m: "1 minute", ka_5m: "5 minutes", ka_30m: "30 minutes", ka_1h: "1 hour", ka_inf: "Always",
+    ka_0: "Free right after each reply", ka_1m: "1 minute", ka_2m: "2 minutes", ka_5m: "5 minutes", ka_30m: "30 minutes", ka_1h: "1 hour", ka_inf: "Always",
     ollama_note: "Less RAM with a smaller context and a shorter keep time. Ollama may ignore some of these on its OpenAI endpoint.",
     booster: "Booster (smaller model, faster and smarter)", b_route: "Route only the matching tools (3 to 6)", b_fewshot: "Short Arabic example per tool",
     b_memory: "Only related memory", b_prefix: "Stable prompt start (server prompt-cache reuse)", b_auto_ctx: "Automatic context size",
@@ -122,8 +122,8 @@ async function buildSettings() {
 
   // ollama
   [d, b] = section("ollama", sl("ollama")); root.append(d);
-  const ka = [["0", sl("ka_0")], ["1m", sl("ka_1m")], ["5m", sl("ka_5m")], ["30m", sl("ka_30m")], ["1h", sl("ka_1h")], ["-1", sl("ka_inf")]];
-  b.append(field(sl("keep_alive"), sel(ka, oo.keep_alive ?? "5m", (v) => (oo.keep_alive = v)), "keep_alive ram"));
+  const ka = [["0", sl("ka_0")], ["1m", sl("ka_1m")], ["2m", sl("ka_2m")], ["5m", sl("ka_5m")], ["30m", sl("ka_30m")], ["1h", sl("ka_1h")], ["-1", sl("ka_inf")]];
+  b.append(field(sl("keep_alive"), sel(ka, oo.keep_alive ?? "2m", (v) => (oo.keep_alive = v)), "keep_alive ram"));
   b.append(field(sl("num_ctx"), sel([1024, 2048, 4096, 8192].map((n) => [n, String(n)]), oo.num_ctx ?? 2048, (v) => (oo.num_ctx = +v)), "num_ctx context"));
   b.append(field(sl("temperature"), num(oo.temperature ?? 0.2, (v) => (oo.temperature = v), 0.1), "temperature"));
   b.append(field(sl("max_tokens"), num(oo.max_tokens ?? 700, (v) => (oo.max_tokens = v)), "tokens"));

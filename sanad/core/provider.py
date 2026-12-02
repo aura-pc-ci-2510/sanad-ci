@@ -13,7 +13,8 @@ class ProviderError(Exception):
 
 BACKOFF = [0.6, 1.5, 3.5]   # seconds between retries on 429/503
 RETRY_CODES = (429, 503)
-PULL_CMD = "ollama pull llama3.2:1b"
+PULL_CMD = "ollama pull qwen2.5:1.5b"
+PREFERRED = ("qwen2.5:1.5b", "qwen2.5:3b", "qwen2.5:0.5b", "qwen2.5")   # tested: tools and Arabic work; llama3.2:1b prints calls as text and has no Arabic
 
 
 def is_busy(e: "ProviderError") -> bool:
@@ -181,9 +182,28 @@ def ollama_status(base_url="http://127.0.0.1:11434/v1", timeout=1.5, fresh=False
             continue
         ms.append({"name": n, "size_mb": int((m.get("size") or 0) / 1048576)})
     ms.sort(key=lambda m: m["size_mb"] or 10**9)
-    out = {"state": "running" if ms else "no_model", "models": ms, "pick": ms[0]["name"] if ms else "", "pull": PULL_CMD}
+    pick = ms[0]["name"] if ms else ""
+    for pref in PREFERRED:
+        hit = next((m["name"] for m in ms if m["name"] == pref or m["name"].startswith(pref + "-") or (pref == "qwen2.5" and m["name"].startswith("qwen2.5:"))), "")
+        if hit:
+            pick = hit
+            break
+    out = {"state": "running" if ms else "no_model", "models": ms, "pick": pick, "pull": PULL_CMD, "recommended": PREFERRED[0]}
     _OLLAMA_CACHE[root] = (time.time(), out)
     return out
+
+
+def ollama_ps(base_url="http://127.0.0.1:11434/v1", timeout=1.5) -> list:
+    """Models loaded in RAM right now (Ollama /api/ps): name, size_mb, expires_at."""
+    root = base_url.rstrip("/")
+    root = root[:-3] if root.endswith("/v1") else root
+    try:
+        with urllib.request.urlopen(root + "/api/ps", timeout=timeout) as r:
+            data = json.loads(r.read())
+    except Exception:
+        return []
+    return [{"name": m.get("name") or m.get("model") or "", "size_mb": int((m.get("size") or 0) / 1048576),
+             "expires_at": m.get("expires_at") or ""} for m in data.get("models") or []]
 
 
 def ollama_unload(base_url, model, timeout=10):

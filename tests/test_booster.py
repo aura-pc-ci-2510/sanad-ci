@@ -177,5 +177,89 @@ class Agentic(unittest.TestCase):
         self.assertIn("wrong number", out)
 
 
+class Llama1b(unittest.TestCase):
+    """Behaviours seen on a real llama3.2:1b run: calls printed in code fences, a note_add loop,
+    greetings that wander, and a prompt that must stay small."""
+    @classmethod
+    def setUpClass(cls):
+        calls = cls.calls = []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def _o(self, o, code=200):
+                o = json.dumps(o).encode()
+                self.send_response(code); self.send_header("Content-Length", str(len(o))); self.end_headers(); self.wfile.write(o)
+            def do_GET(self):
+                if self.path.startswith("/api/ps"):
+                    return self._o({"models": [{"name": "qwen2.5:1.5b", "size": 986 << 20, "expires_at": "x"}]})
+                self._o({"models": [{"name": "llama3.2:1b", "size": 1300 << 20}, {"name": "qwen2.5:1.5b", "size": 986 << 20}]})
+            def do_POST(self):
+                b = json.loads(self.rfile.read(int(self.headers["Content-Length"]))); calls.append(b)
+                last = b["messages"][-1]["content"]
+                if "FENCE" in last:
+                    msg = {"role": "assistant", "content": "```json\n{\"name\": \"calc\", \"parameters\": {\"expression\": \"5*5\"}}\n```"}
+                elif any("LOOP" in str(m.get("content")) for m in b["messages"]):
+                    msg = {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "function": {"name": "note_add", "arguments": json.dumps({"title": "اشتر", "body": "حليب"})}}]}
+                elif "مرحبا" in last:
+                    msg = {"role": "assistant", "content": "calc(expression=\"1\")"} if b.get("tools") else {"role": "assistant", "content": "أهلا بك"}
+                else:
+                    msg = {"role": "assistant", "content": "ok"}
+                self._o({"choices": [{"message": msg}]})
+        cls.sv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=cls.sv.serve_forever, daemon=True).start()
+        c = config.load()
+        c["providers"]["ollama"].update(base_url=f"http://127.0.0.1:{cls.sv.server_address[1]}/v1", model="")
+        c["chain"] = [{"name": "ollama", "enabled": True}] + [{"name": n, "enabled": False} for n in c["providers"] if n != "ollama"]
+        config.save(c)
+        provider._OLLAMA_CACHE.clear()
+
+    def test_model_preference_and_ps(self):
+        url = f"http://127.0.0.1:{self.sv.server_address[1]}/v1"
+        st = provider.ollama_status(url, fresh=True)
+        self.assertEqual(st["pick"], "qwen2.5:1.5b")                    # preferred over the smaller llama
+        self.assertEqual(provider.ollama_ps(url)[0]["name"], "qwen2.5:1.5b")
+        self.assertIn("qwen2.5:1.5b", provider.PULL_CMD)
+        self.assertEqual(config.DEFAULT["ollama_opts"]["keep_alive"], "2m")
+
+    def test_fenced_call_runs(self):
+        envs.create("ll1"); ev = []
+        r = Agent("ll1", "ar").ask("FENCE", on_event=lambda k, d: ev.append((k, d)), save=False)
+        self.assertIn(("tool", {"name": "calc", "args": {"expression": "5*5"}}), ev)
+        self.assertEqual(self.calls[-1]["model"], "qwen2.5:1.5b")
+
+    def test_loop_guard_and_junk_notes(self):
+        envs.create("ll2")
+        ag = Agent("ll2", "ar"); ev = []
+        st = ag.env.settings(); st["policy"]["write"] = "allow"; ag.env.save_settings(st)
+        n0 = len(self.calls)
+        r = ag.ask("LOOP", on_event=lambda k, d: ev.append((k, d)), save=False)
+        self.assertEqual(len([1 for k, d in ev if k == "tool"]), 1)       # second identical call is not run
+        self.assertLessEqual(len(self.calls) - n0, 3)
+        self.assertIn("note 1 saved", r)
+        with ag.env.db() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM notes").fetchone()[0], 1)   # no duplicate
+        ctx = registry.Context(ag.env, "ar")
+        self.assertIn("error", registry.run("note_add", ctx, {"title": "title", "body": "body"}))
+        self.assertIn("already exists", registry.run("note_add", ctx, {"title": "اشتر", "body": "حليب"}))
+
+    def test_greeting_has_no_tools(self):
+        envs.create("ll3")
+        r = Agent("ll3", "ar").ask("مرحبا", save=False)
+        self.assertNotIn("خطوات", r)
+        self.assertFalse(self.calls[-1].get("tools"))
+        self.assertIn("أهلا", r)
+
+    def test_prompt_cap(self):
+        envs.create("ll4")
+        ag = Agent("ll4", "ar")
+        for i in range(12):
+            ag.env.add_message("user" if i % 2 == 0 else "assistant", "رسالة طويلة " * 60)
+        ag.ask("ابحث في الملفات واحسب ثم اكتب ملاحظة ومعلومات الويب وحوّل الوحدات", save=False)
+        b = self.calls[-1]
+        est = booster.est_tokens(b["messages"], b.get("tools"))
+        self.assertLessEqual(est, 1500)
+        self.assertLessEqual(len(b.get("tools") or []), 6)
+
+
 if __name__ == "__main__":
     unittest.main()

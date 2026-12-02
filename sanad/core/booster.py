@@ -267,9 +267,88 @@ def parse_call(content, tools):
                 return (name, args, True)
             if isinstance(name, str) and name not in tools:
                 return None
+    fc = _fenced_or_func(content, tools)
+    if fc:
+        return fc
     if re.search(r"TOOL:", content):
         return ("", {}, False)
     return None
+
+
+_FENCE = re.compile(r"```[a-zA-Z]*\s*\n?(.*?)```", re.S)
+_FUNC = re.compile(r"^\s*([A-Za-z_][A-Za-z_0-9]*)\s*\((.*)\)\s*$", re.S)
+_KW = re.compile(r"([A-Za-z_][A-Za-z_0-9]*)\s*=\s*(\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'|[^,)]+)")
+
+
+def _fenced_or_func(content, tools):
+    """Calls printed as text inside a code fence: ```name {json}```, ```name(a="x")``` or a bare
+    name(a="x") line. Only a known tool name counts."""
+    blocks = [m.group(1).strip() for m in _FENCE.finditer(content)] or [content.strip()]
+    for b in blocks:
+        m = re.match(r"^([A-Za-z_][A-Za-z_0-9]*)\s*[:\s]\s*(\{.*\})\s*$", b, re.S)
+        if m and m.group(1) in tools:
+            a = repair_json(m.group(2))
+            return (m.group(1), a if a is not None else {}, a is not None)
+        m = _FUNC.match(b)
+        if m and m.group(1) in tools:
+            args = {}
+            for k, v in _KW.findall(m.group(2)):
+                v = v.strip()
+                if v[:1] in "\"'" and v[-1:] == v[:1]:
+                    v = v[1:-1]
+                else:
+                    try:
+                        v = json.loads(v)
+                    except Exception:
+                        pass
+                args[k] = v
+            return (m.group(1), args, True)
+        if b in tools and len(blocks) == 1 and len(content.strip()) < len(b) + 12:
+            return (b, {}, True)
+    return None
+
+
+_GREET = re.compile(r"^\s*(?:hi|hello|hey|thanks|thank you|good (?:morning|evening)|مرحبا|مرحباً|اهلا|أهلا|أهلاً|اهلين|السلام عليكم|سلام|صباح الخير|مساء الخير|شكرا|شكراً|يعطيك العافية|كيف حالك|كيفك|هلا)[\s!.؟?،,]*(?:سند|sanad)?[\s!.؟?،,]*$", re.I)
+
+
+def is_chitchat(text):
+    """A plain greeting or thanks: answer directly, no tools in the prompt."""
+    return bool(_GREET.match(text or "")) or len((text or "").split()) <= 2 and not re.search(r"\d", text or "") and bool(_GREET.match((text or "").strip() + " "))
+
+
+def junk_note(title, body):
+    """Refuse empty or placeholder notes a small model makes up."""
+    t, b = (title or "").strip(), (body or "").strip()
+    if len(re.sub(r"\W", "", t + b)) < 4:
+        return True
+    return bool(re.fullmatch(r"(?i)(title|body|note|untitled|test|string|text|content|null|none|n/a|example|your note here|\.\.\.|عنوان|ملاحظة|نص)", t)
+                and re.fullmatch(r"(?i)(title|body|note|untitled|test|string|text|content|null|none|n/a|example|your note here|\.\.\.|عنوان|ملاحظة|نص|)", b))
+
+
+def cap_prompt(msgs, specs, limit=1500):
+    """Hard cap for a small model: shrink until the estimate fits. Order: long tool results,
+    old history, few-shot lines, then fewer tools. The current user turn is never cut."""
+    msgs = [dict(m) for m in msgs]
+    specs = list(specs)
+    def over():
+        return est_tokens(msgs, specs) > limit
+    for m in msgs:
+        if over() and m["role"] == "tool":
+            m["content"] = str(m.get("content", ""))[:600]
+    while over() and len(msgs) > 2 and msgs[1]["role"] in ("user", "assistant") and msgs[1] is not msgs[-1] and any(x["role"] == "user" for x in msgs[2:]):
+        del msgs[1]
+    if over() and msgs and msgs[0]["role"] == "system":
+        parts = msgs[0]["content"].split("\n")
+        while over() and len(parts) > 1:
+            parts.pop()
+            msgs[0]["content"] = "\n".join(parts)
+    while over() and len(specs) > 2:
+        specs.pop()
+    if over():
+        for m in msgs:
+            if m["role"] in ("tool", "assistant"):
+                m["content"] = str(m.get("content", ""))[:200]
+    return msgs, specs
 
 
 def missing_required(tool, args):

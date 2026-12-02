@@ -23,7 +23,7 @@ jobs:
           for i in $(seq 1 30); do curl -s http://127.0.0.1:11434/api/version && break; sleep 2; done
           ollama pull qwen2.5:1.5b
           ollama pull llama3.2:1b
-      - name: Sanad v0.1.8 with Ollama
+      - name: Sanad v0.1.9 with Ollama
         shell: bash
         env:
           SHOTS: shots

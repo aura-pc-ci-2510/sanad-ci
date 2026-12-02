@@ -90,5 +90,7 @@
   "copied": "Copied",
   "refresh": "Refresh",
   "installed": "Installed models",
-  "selfcheck_warn": "self-check: {why}"
+  "selfcheck_warn": "self-check: {why}",
+  "loop_stop": "Already done:",
+  "chitchat_fallback": "Hello! How can I help?"
 }

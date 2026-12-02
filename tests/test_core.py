@@ -248,7 +248,7 @@ class T(unittest.TestCase):
         sv, seen = self._ollama(M)
         url = f"http://127.0.0.1:{sv.server_address[1]}/v1"
         st = provider.ollama_status(url, fresh=True)
-        self.assertEqual((st["state"], st["pick"]), ("running", "llama3.2:1b"))      # smallest chat model, embed skipped
+        self.assertEqual((st["state"], st["pick"]), ("running", "qwen2.5:3b"))      # preferred qwen over llama, embed skipped
         self.assertEqual([m["name"] for m in st["models"]], ["llama3.2:1b", "qwen2.5:3b"])
         sv2, _ = self._ollama([])
         self.assertEqual(provider.ollama_status(f"http://127.0.0.1:{sv2.server_address[1]}/v1", fresh=True)["state"], "no_model")
@@ -268,7 +268,7 @@ class T(unittest.TestCase):
             r = ask("oll1", "do-math")
             self.assertIn("84", r)
             b = seen[0]
-            self.assertEqual(b["model"], "llama3.2:1b")
+            self.assertEqual(b["model"], "qwen2.5:3b")
             self.assertLessEqual(len(b["tools"]), 10); self.assertLess(len(json.dumps(b["messages"])), 1200)
             self.assertEqual(b.get("max_tokens"), 700)
             # stale saved model (not installed) -> recovers to the smallest installed one
@@ -277,7 +277,7 @@ class T(unittest.TestCase):
             # no model yet -> clear message with the exact pull command
             c = config.load(); c["providers"]["ollama"].update(base_url=f"http://127.0.0.1:{sv2.server_address[1]}/v1", model=""); config.save(c)
             provider.ollama_status(c["providers"]["ollama"]["base_url"], fresh=True)
-            self.assertIn("ollama pull llama3.2:1b", ask("oll3", "hello"))
+            self.assertIn("ollama pull qwen2.5:1.5b", ask("oll3", "hello"))
             # not running + another provider -> skipped silently, no note
             c = config.load(); c["providers"]["ollama"]["base_url"] = "http://127.0.0.1:9/v1"; c["providers"]["custom"]["base_url"] = mock_url; config.save(c)
             provider.ollama_status("http://127.0.0.1:9/v1", fresh=True)

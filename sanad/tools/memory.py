@@ -5,7 +5,13 @@ from ..core.registry import tool
 @tool("note_add", "Save a note", "write",
       {"title": {"type": "string"}, "body": {"type": "string"}}, ["title", "body"])
 def note_add(ctx, title, body):
+    from ..core import booster
+    if booster.junk_note(title, body):
+        return "error: empty or placeholder note, not saved"
     with ctx.env.db() as c:
+        dup = c.execute("SELECT id FROM notes WHERE lower(trim(title))=lower(trim(?)) AND lower(trim(body))=lower(trim(?))", (title, body)).fetchone()
+        if dup:
+            return f"note {dup['id']} already exists, not saved again"
         cur = c.execute("INSERT INTO notes(title,body) VALUES(?,?)", (title, body))
         return f"note {cur.lastrowid} saved"
 
