@@ -11,6 +11,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+for _k in [k for k in os.environ if k.startswith("SANAD_") or k.endswith("_API_KEY")]:   # the user's own keys and settings must not leak into tests
+    del os.environ[_k]
 os.environ["SANAD_HOME"] = tempfile.mkdtemp()
 
 from sanad.core import config, envs, i18n, registry, scheduler  # noqa: E402
@@ -62,6 +64,51 @@ class T(unittest.TestCase):
         ask("al", "write-file", asker=asker)
         ask("al", "write-file", asker=lambda t, a: self.fail("asked again"))
         self.assertEqual(len(calls), 1)
+        # a fresh process (= a server restart) still sees it
+        import subprocess
+        out = subprocess.run([sys.executable, "-c", "from sanad.core import envs; print(envs.Env('al').settings()['always_allow'])"],
+                             capture_output=True, text=True, cwd=str(Path(__file__).resolve().parent.parent), env=dict(os.environ)).stdout
+        self.assertIn("fs_write", out)
+
+    def test_always_allow_does_not_overwrite_other_edits(self):
+        e = envs.create("mg")
+        st = e.settings()                                   # a turn starts with this copy
+        other = e.settings(); other["max_steps"] = 3; e.save_settings(other)   # user edits Settings meanwhile
+        st["always_allow"] = ["fs_write"]; e.merge_always(st)
+        f = envs.Env("mg").settings()
+        self.assertEqual((f["max_steps"], f["always_allow"]), (3, ["fs_write"]))
+
+    def test_settings_survive_locked_file(self):
+        """Windows antivirus can hold a file: reads and writes retry, and a failed read never means defaults."""
+        from sanad.core import safeio
+        e = envs.create("lk")
+        st = e.settings(); st["always_allow"] = ["fs_write"]; e.save_settings(st)
+        real_read, real_replace = Path.read_text, os.replace
+        n = {"r": 0, "w": 0}
+        def flaky_read(self, *a, **k):
+            if self.name == "env.json" and n["r"] < 3:
+                n["r"] += 1; raise PermissionError("locked")
+            return real_read(self, *a, **k)
+        def flaky_replace(a, b):
+            if str(b).endswith("env.json") and n["w"] < 2:
+                n["w"] += 1; raise PermissionError("locked")
+            return real_replace(a, b)
+        Path.read_text, os.replace = flaky_read, flaky_replace
+        try:
+            self.assertEqual(e.settings()["always_allow"], ["fs_write"])      # retried, not defaults
+            st["max_steps"] = 5; e.save_settings(st)                           # retried, not lost
+        finally:
+            Path.read_text, os.replace = real_read, real_replace
+        self.assertEqual(envs.Env("lk").settings()["max_steps"], 5)
+        # a read that keeps failing falls back to the last good copy, not to defaults
+        def always_fail(self, *a, **k):
+            if self.name == "env.json": raise PermissionError("locked")
+            return real_read(self, *a, **k)
+        Path.read_text = always_fail
+        try:
+            self.assertEqual(e.settings()["always_allow"], ["fs_write"])
+        finally:
+            Path.read_text = real_read
 
     def test_shell_needs_permission(self):
         envs.create("sh")

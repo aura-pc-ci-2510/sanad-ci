@@ -1,7 +1,7 @@
 """Global settings (language, providers). Keys may come from env vars."""
 import json
 import os
-from . import paths
+from . import paths, safeio
 
 DEFAULT = {
     "language": "ar",
@@ -42,9 +42,9 @@ def load() -> dict:
     cfg = json.loads(json.dumps(DEFAULT))
     f = _file()
     user_chain, user_prov = False, ""
-    if f.exists():
+    user = safeio.read_json(f)
+    if isinstance(user, dict):
         try:
-            user = json.loads(f.read_text(encoding="utf-8"))
             user_chain = "chain" in user
             user_prov = user.get("provider") or ""
             if user_chain:
@@ -104,7 +104,7 @@ def order(cfg: dict, pinned: str = "", now: float | None = None) -> list:
 
 def save(cfg: dict):
     f = _file()
-    f.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    safeio.write_json(f, cfg)
     try:
         os.chmod(f, 0o600)
     except OSError:

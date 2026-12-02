@@ -149,6 +149,32 @@ try:
     step("fast path: greeting streams done with badge info", evs[-1]["kind"] == "done" and bool(evs[-1].get("fast")), json.dumps(evs[-1], ensure_ascii=False)[:160])
     report["fast_ms_http"] = round(dt, 1)
     step("environment isolation", not (Path(HOME) / "envs" / "personal" / "files" / "hello.txt").exists())
+    # "always allow" must survive a real server restart
+    api("/api/env/create", {"name": "persist"})
+    res0 = {}
+    t0_ = threading.Thread(target=lambda: res0.update(api("/api/chat", {"env": "persist", "text": "write-file"}, timeout=60)))
+    t0_.start()
+    for _ in range(40):
+        pend0 = api("/api/pending")
+        if pend0:
+            api("/api/approve", {"id": pend0[0]["id"], "answer": "always"})
+            break
+        time.sleep(0.25)
+    t0_.join(30)
+    saved = json.loads((Path(HOME) / "envs" / "persist" / "env.json").read_text(encoding="utf-8")).get("always_allow")
+    srv.terminate(); srv.wait(10)
+    srv = subprocess.Popen([sys.executable, "-m", "sanad", "--port", str(PORT)], env=env, cwd=str(ROOT))
+    for _ in range(60):
+        try:
+            api("/api/state"); break
+        except Exception:
+            time.sleep(0.5)
+    try:
+        r2 = api("/api/chat", {"env": "persist", "text": "write-file"}, timeout=20)
+        ok_re = "hello.txt" in r2["answer"] and not api("/api/pending")
+    except Exception as e:
+        ok_re = False; r2 = {"answer": repr(e)}
+    step("always_allow persists across a server restart", ok_re and saved == ["fs_write"], f"saved={saved} answer={r2['answer'][:60]}")
     # permission prompt through the real HTTP flow
     res = {}
     t = threading.Thread(target=lambda: res.update(api("/api/chat", {"env": "personal", "text": "run-shell"}, timeout=120)))

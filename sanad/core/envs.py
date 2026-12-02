@@ -2,7 +2,7 @@
 import json
 import shutil
 import sqlite3
-from . import paths
+from . import paths, safeio
 
 DEFAULT_SETTINGS = {
     "system_prompt": "",
@@ -46,18 +46,23 @@ class Env:
     def settings(self) -> dict:
         s = json.loads(json.dumps(DEFAULT_SETTINGS))
         f = self.dir / "env.json"
-        if f.exists():
-            try:
-                u = json.loads(f.read_text(encoding="utf-8"))
-                pol = u.pop("policy", {})
-                s.update(u)
+        u = safeio.read_json(f)
+        if isinstance(u, dict):
+            pol = u.pop("policy", {})
+            s.update(u)
+            if isinstance(pol, dict):
                 s["policy"].update(pol)
-            except Exception:
-                pass
         return s
 
     def save_settings(self, s: dict):
-        (self.dir / "env.json").write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding="utf-8")
+        safeio.write_json(self.dir / "env.json", {k: v for k, v in s.items() if not k.startswith("_")})
+
+    def merge_always(self, st: dict):
+        """Persist 'always allow' choices without overwriting other settings changed meanwhile
+        (a long turn waits for approval; the user may have edited Settings in the meantime)."""
+        fresh = self.settings()
+        fresh["always_allow"] = list(dict.fromkeys(list(fresh.get("always_allow", [])) + list(st.get("always_allow", []))))
+        self.save_settings(fresh)
 
     # history
     def add_message(self, role: str, content: str):

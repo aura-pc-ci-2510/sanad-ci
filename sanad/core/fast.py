@@ -261,7 +261,7 @@ def try_fast(agent, text, asker, emit, st):
             out = None
             emit("result", {"name": name, "result": i18n.t(agent.lang, "denied")})
             if st.pop("_dirty", False):
-                agent.env.save_settings(st)
+                agent.env.merge_always(st)
             answer = i18n.t(agent.lang, "denied")
             return answer, info
         cached = booster.tool_cache_get(name, args)
@@ -271,7 +271,7 @@ def try_fast(agent, text, asker, emit, st):
         if tl["risk"] in ("write", "exec"):
             info["risky"] = True
         if st.pop("_dirty", False):
-            agent.env.save_settings(st)
+            agent.env.merge_always(st)
         emit("result", {"name": name, "result": out[:500]})
     out = (out or "").strip()
     if out.startswith("error"):

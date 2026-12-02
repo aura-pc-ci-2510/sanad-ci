@@ -339,7 +339,7 @@ class Agent:
                     if name not in self._used:
                         self._used.append(name)
                 if st.pop("_dirty", False):
-                    self.env.save_settings(st)
+                    self.env.merge_always(st)
                 seen[sig] = out
                 last_out = out
                 emit("result", {"name": name, "result": out[:500]})
