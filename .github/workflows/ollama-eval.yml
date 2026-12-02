@@ -57,4 +57,6 @@ jobs:
         run: python ci/ollama_eval.py
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: ollama-${{ runner.os }}, path: shots }
+        with:
+          name: ollama-${{ runner.os }}
+          path: shots
