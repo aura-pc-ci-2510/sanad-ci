@@ -12,6 +12,9 @@ jobs:
       - name: End-to-end, screenshots, memory
         run: python ci/run_ci.py
         env: { SHOTS: "${{ github.workspace }}\\shots", PYTHONIOENCODING: utf-8 }
+      - name: Local overhead benchmark
+        run: python ci/bench.py | Tee-Object shots/bench.json
+        shell: pwsh
       - name: Runner info
         if: always()
         shell: pwsh

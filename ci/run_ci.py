@@ -8,9 +8,15 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 ROOT = Path(__file__).resolve().parent.parent
 OUT = Path(os.environ.get("SHOTS", ROOT / "shots"))
 OUT.mkdir(parents=True, exist_ok=True)
@@ -41,6 +47,24 @@ def chrome():
         if c and Path(c).exists():
             return c
     return shutil.which("msedge")
+
+
+def shot_mobile(name, hash_, w=390, h=780):
+    """Headless Chrome enforces a minimum window width, so show the page inside an iframe of
+    phone width (390x780, a typical phone viewport) on a wrapper page. Media queries use the iframe width."""
+    wrap = OUT / (name + ".html")
+    wrap.write_text('<body style="margin:0;background:#888;display:flex;justify-content:center">'
+                    f'<iframe src="http://127.0.0.1:{PORT}/#{urllib.parse.quote(hash_, safe="=&")}" style="width:{w}px;height:{h}px;border:0;margin:10px;background:#fff;border-radius:18px"></iframe></body>',
+                    encoding="utf-8")
+    exe = chrome()
+    if not exe:
+        step("screenshot " + name, False, "no browser found")
+        return
+    f = OUT / f"{name}.png"
+    subprocess.run([exe, "--headless=new", "--disable-gpu", "--no-sandbox", f"--user-data-dir={tempfile.mkdtemp()}",
+                    "--window-size=800,820", "--virtual-time-budget=15000", f"--screenshot={f}", wrap.resolve().as_uri()],
+                   capture_output=True, timeout=90)
+    step("screenshot " + name, f.exists() and f.stat().st_size > 5000, f.name)
 
 
 def shot(name, hash_="", w=1200, h=800):
@@ -101,13 +125,16 @@ try:
         api("/api/approve", {"id": pend[0]["id"], "answer": "once"})
     t.join(60)
     step("shell runs after approval", "shell-ok" in res.get("answer", ""), res.get("answer", ""))
+    dom = subprocess.run([chrome(), "--headless=new", "--disable-gpu", "--no-sandbox", f"--user-data-dir={tempfile.mkdtemp()}", "--virtual-time-budget=8000",
+                          "--dump-dom", f"http://127.0.0.1:{PORT}/#env=%D8%B9%D9%85%D9%84&tab=chat"], capture_output=True, timeout=90).stdout.decode("utf-8", "replace")
+    step("UI script runs (labels, history rendered)", "المحادثة" in dom and "write-file" in dom and 'dir="rtl"' in dom)
     shot("chat-ar", "env=عمل&tab=chat")
     shot("environments-ar", "env=عمل&tab=env", h=1000)
     shot("tools-ar", "env=عمل&tab=tools", h=1000)
     shot("settings-ar", "env=عمل&tab=settings")
     shot("guide-ar", "env=عمل&tab=guide")
     shot("chat-en-ltr", "env=عمل&tab=chat&lang=en")
-    shot("mobile-ar", "lang=ar&env=عمل&tab=chat", w=420, h=800)
+    shot_mobile("mobile-ar", "lang=ar&env=عمل&tab=chat")
     report["ram_mb"]["after_use"] = api("/api/state")["ram_mb"]
     # server process memory from the OS side too
     try:

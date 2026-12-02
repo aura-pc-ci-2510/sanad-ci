@@ -16,7 +16,6 @@ function applyLang() {
   document.documentElement.dir = meta.dir;
   document.querySelectorAll("[data-i]").forEach((e) => (e.textContent = tr(e.dataset.i)));
   $("appname").textContent = tr("app_name");
-  $("tagline").textContent = tr("tagline");
   $("msg").placeholder = tr("placeholder");
   $("newname").placeholder = tr("env_name");
   document.querySelectorAll(".tab").forEach((b) => (b.textContent = tr({chat: "chat", env: "environments", tools: "tools", settings: "settings", guide: "guide"}[b.dataset.tab])));
@@ -37,8 +36,8 @@ async function loadState() {
   if (!S.envs.includes(env)) env = S.envs[0] || "default";
   applyLang();
   $("ram").textContent = S.ram_mb;
-  $("envsel").innerHTML = "";
-  S.envs.forEach((n) => { const o = new Option(n, n); o.selected = n === env; $("envsel").add(o); });
+  const el = $("envlist"); el.innerHTML = "";
+  S.envs.forEach((n) => { const b = document.createElement("button"); b.className = "envitem" + (n === env ? " on" : ""); b.textContent = n; b.onclick = () => { env = n; closeDrawer(); loadState().then(loadEnv); }; el.appendChild(b); });
   $("lang").innerHTML = "";
   S.languages.forEach((l) => { const o = new Option(l.name, l.code); o.selected = l.code === S.config.language; $("lang").add(o); });
   $("prov").innerHTML = "";
@@ -76,7 +75,14 @@ async function loadEnv() {
   fill("sched", e.schedules.map((s) => tr("schedules") + " " + s.every_min + "m: " + s.prompt));
   const h = await api("/api/history?env=" + encodeURIComponent(env));
   $("log").innerHTML = "";
-  if (!h.length) add("tool", tr("welcome"));
+  if (!h.length) {
+    const w = document.createElement("div"); w.id = "welcome";
+    const a = document.createElement("h1"); a.textContent = tr("welcome_h1");
+    const b = document.createElement("h2"); b.textContent = tr("welcome_h2");
+    w.append(a, b);
+    ["chip1", "chip2", "chip3"].forEach((k) => { const c = document.createElement("button"); c.className = "chip"; c.textContent = tr(k); c.onclick = () => { $("msg").value = c.textContent; $("msg").focus(); }; w.appendChild(c); });
+    $("log").appendChild(w);
+  }
   h.forEach((m) => add(m.role === "user" ? "user" : "bot", m.content));
 }
 
@@ -85,8 +91,9 @@ async function send(e) {
   const text = $("msg").value.trim();
   if (!text || busy) return;
   busy = true; $("send").disabled = true; $("msg").value = "";
+  const wl = $("welcome"); if (wl) wl.remove();
   add("user", text);
-  const wait = add("tool", tr("thinking"));
+  const wait = add("think", tr("thinking"));
   try {
     const resp = await fetch("/api/chat/stream", {method: "POST", headers: {"X-Sanad": "1", "Content-Type": "application/json"}, body: JSON.stringify({env, text, lang: S.config.language})});
     const rd = resp.body.getReader(), dec = new TextDecoder();
@@ -138,7 +145,12 @@ document.querySelectorAll(".tab").forEach((b) => (b.onclick = () => {
 }));
 $("form").onsubmit = send;
 $("msg").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) $("form").requestSubmit(); };
-$("envsel").onchange = () => { env = $("envsel").value; loadEnv(); };
+function openDrawer() { $("drawer").classList.add("open"); $("drawerBg").style.display = "block"; }
+function closeDrawer() { $("drawer").classList.remove("open"); $("drawerBg").style.display = "none"; }
+function goTab(t) { document.querySelector('.tab[data-tab="' + t + '"]').click(); }
+$("menu").onclick = openDrawer; $("drawerBg").onclick = closeDrawer;
+$("gear").onclick = () => goTab("settings");
+$("newenvbtn").onclick = () => { closeDrawer(); goTab("env"); $("newname").focus(); };
 $("clear").onclick = async () => { await api("/api/env/clear", {name: env}); loadEnv(); };
 $("mk").onclick = async () => { const n = $("newname").value.trim(); if (!n) return; const r = await api("/api/env/create", {name: n}); env = r.name || env; $("newname").value = ""; await loadState(); loadEnv(); };
 $("rm").onclick = async () => { if (S.envs.length < 2) return; await api("/api/env/delete", {name: env}); env = ""; await loadState(); loadEnv(); };

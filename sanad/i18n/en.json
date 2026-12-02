@@ -59,5 +59,10 @@
   "g5": "Say \"remember that I...\" and Sanad keeps it in this environment, or ask it to save a note and find it later.",
   "g6_t": "Tip for small models",
   "g6": "Ask for one task per message and name files clearly. Turn off tools the model keeps picking wrongly.",
-  "welcome": "Ask a question, or ask Sanad to read a file, write a document or add a scheduled task."
+  "welcome": "Ask a question, or ask Sanad to read a file, write a document or add a scheduled task.",
+  "welcome_h1": "Hi, I'm Sanad",
+  "welcome_h2": "How can I help today?",
+  "chip1": "Write me a short report as a Word file",
+  "chip2": "Search the web and summarise today's tech news",
+  "chip3": "Remind me every 30 minutes to drink water"
 }

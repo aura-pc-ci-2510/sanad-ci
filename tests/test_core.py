@@ -115,6 +115,26 @@ class T(unittest.TestCase):
         self.assertIn("hello.txt", res)
         self.assertIn("tool", evs)
 
+    def test_http_auth(self):
+        import urllib.request, urllib.error
+        from sanad import server
+        srv2 = server.Quiet(("127.0.0.1", 0), server.H)
+        threading.Thread(target=srv2.serve_forever, daemon=True).start()
+        port = srv2.server_address[1]
+        def get(path, **h):
+            try:
+                return urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=h)).status
+            except urllib.error.HTTPError as e:
+                return e.code
+        tok = server.token()
+        self.assertEqual(get("/v1/models"), 401)
+        self.assertEqual(get("/v1/models", Authorization="Bearer nope"), 401)
+        self.assertEqual(get("/v1/models", Authorization="Bearer " + tok), 200)
+        self.assertEqual(get("/api/state", Origin="https://evil.example"), 401)
+        self.assertEqual(get("/api/state", Host="evil.example"), 403)
+        self.assertEqual(get("/api/state"), 200)
+        srv2.shutdown()
+
     def test_text_fallback_protocol(self):
         from sanad.core import agent as ag
         m = ag.FALLBACK.search('TOOL: calc {"expression": "1+1"}')

@@ -1,5 +1,8 @@
 """Thin HTTP layer (stdlib). All logic lives in sanad.core; Aura can skip this file."""
 import json
+import os
+import re
+import secrets
 import sys
 import threading
 import time
@@ -9,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 from . import __version__
-from .core import config, envs, i18n, registry, scheduler, sysinfo
+from .core import config, envs, i18n, paths, registry, scheduler, sysinfo
 from .core.agent import Agent
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -31,6 +34,35 @@ def make_asker():
     return asker
 
 
+def token() -> str:
+    """Pairing token for other apps (Aura). Created once, kept in <SANAD_HOME>/token (owner-only)."""
+    f = paths.home() / "token"
+    if not f.exists():
+        f.write_text(uuid.uuid4().hex + uuid.uuid4().hex, encoding="utf-8")
+        try:
+            os.chmod(f, 0o600)
+        except OSError:
+            pass
+    return f.read_text(encoding="utf-8").strip()
+
+
+def allowed_origin(origin: str) -> bool:
+    if not origin:
+        return False
+    extra = [o.strip() for o in os.environ.get("SANAD_ORIGINS", "").split(",") if o.strip()]
+    if origin in ("app://aura", *extra):
+        return True
+    return bool(re.match(r"^http://(127\.0\.0\.1|localhost)(:\d+)?$", origin))
+
+
+class Quiet(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            super().handle_error(request, client_address)
+
+
 class H(BaseHTTPRequestHandler):
     server_version = "Sanad/" + __version__
 
@@ -43,8 +75,46 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self._cors()
         self.end_headers()
         self.wfile.write(data)
+
+    def _cors(self):
+        o = self.headers.get("Origin") or ""
+        if allowed_origin(o):
+            self.send_header("Access-Control-Allow-Origin", o)
+            self.send_header("Vary", "Origin")
+
+    def do_OPTIONS(self):
+        if not self._local():
+            return self._send(403, {"error": "host"})
+        o = self.headers.get("Origin") or ""
+        self.send_response(204 if allowed_origin(o) else 403)
+        if allowed_origin(o):
+            self._cors()
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Sanad")
+            self.send_header("Access-Control-Allow-Private-Network", "true")
+            self.send_header("Access-Control-Max-Age", "600")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _bearer(self) -> bool:
+        a = self.headers.get("Authorization") or ""
+        return a.startswith("Bearer ") and secrets.compare_digest(a[7:].strip(), token())
+
+    def _cross(self) -> bool:
+        """True when the request comes from a page that is not Sanad's own UI."""
+        o = self.headers.get("Origin") or ""
+        return bool(o) and o != "http://" + (self.headers.get("Host") or "")
+
+    def _auth(self, need_header=False) -> bool:
+        """Own UI: same origin (+ X-Sanad on POST). Other apps: a valid pairing token."""
+        if self._bearer():
+            return True
+        if self._cross():
+            return False
+        return (not need_header) or self.headers.get("X-Sanad") == "1"
 
     def _local(self):
         host = (self.headers.get("Host") or "").split(":")[0]
@@ -55,6 +125,15 @@ class H(BaseHTTPRequestHandler):
             return self._send(403, {"error": "host"})
         u = urlparse(self.path)
         q = parse_qs(u.query)
+        if u.path == "/api/health":
+            return self._send(200, {"ok": True, "app": "sanad", "version": __version__})
+        if u.path.startswith("/v1/") and not self._bearer():
+            return self._send(401, {"error": "token required"})
+        if u.path.startswith("/api/") and not self._auth():
+            return self._send(401, {"error": "token required"})
+        if u.path == "/v1/models":
+            ids = ["sanad"] + ["sanad:" + n for n in envs.list_envs()]
+            return self._send(200, {"object": "list", "data": [{"id": i, "object": "model", "owned_by": "sanad"} for i in ids]})
         if u.path == "/api/state":
             cfg = config.load()
             return self._send(200, {
@@ -86,7 +165,13 @@ class H(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
-        if not self._local() or self.headers.get("X-Sanad") != "1":
+        if not self._local():
+            return self._send(403, {"error": "forbidden"})
+        path0 = urlparse(self.path).path
+        if path0.startswith("/v1/"):
+            if not self._bearer():
+                return self._send(401, {"error": {"message": "token required", "type": "auth"}})
+        elif not self._auth(need_header=True):
             return self._send(403, {"error": "forbidden"})
         n = int(self.headers.get("Content-Length") or 0)
         try:
@@ -95,6 +180,8 @@ class H(BaseHTTPRequestHandler):
             return self._send(400, {"error": "bad json"})
         path = urlparse(self.path).path
         try:
+            if path == "/v1/chat/completions":
+                return self._openai_chat(body)
             if path == "/api/chat":
                 events = []
                 a = Agent(body.get("env", "default"), body.get("lang"))
@@ -159,6 +246,43 @@ class H(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
 
+def _openai_chat(self, body):
+    """OpenAI-compatible endpoint: the whole Sanad agent behind one model name.
+    model = "sanad" (active environment) or "sanad:<environment>". The client's own tools and
+    history are ignored: Sanad uses its own tools, permissions and per-environment memory.
+    Tool steps are written into the answer as quote lines. Permission asks wait for /api/approve."""
+    msgs = body.get("messages") or []
+    text = ""
+    for m in reversed(msgs):
+        if m.get("role") == "user":
+            c = m.get("content")
+            text = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c if isinstance(x, dict))
+            break
+    if not text.strip():
+        return self._send(400, {"error": {"message": "no user message"}})
+    model = body.get("model") or "sanad"
+    name = model.split(":", 1)[1] if ":" in model else config.load()["active_env"]
+    if name not in envs.list_envs():
+        return self._send(404, {"error": {"message": f"unknown environment '{name}'. Existing: {', '.join(envs.list_envs())}"}})
+    steps = []
+    a = Agent(name)
+    ans = a.ask(text, asker=make_asker(),
+                on_event=lambda k, d: steps.append(f"> \u0623\u062f\u0627\u0629: {d['name']}") if k == "tool" else None)
+    out = ("\n".join(steps) + "\n\n" if steps else "") + ans
+    cid = "chatcmpl-" + uuid.uuid4().hex[:12]
+    if body.get("stream"):
+        chunks = [{"choices": [{"index": 0, "delta": {"role": "assistant", "content": out}, "finish_reason": None}]},
+                  {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
+        data = "".join("data: " + json.dumps({"id": cid, "object": "chat.completion.chunk", "model": model, **c}, ensure_ascii=False) + "\n\n" for c in chunks) + "data: [DONE]\n\n"
+        return self._send(200, data.encode(), "text/event-stream")
+    return self._send(200, {"id": cid, "object": "chat.completion", "model": model,
+                            "choices": [{"index": 0, "message": {"role": "assistant", "content": out}, "finish_reason": "stop"}],
+                            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}})
+
+
+H._openai_chat = _openai_chat
+
+
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser()
@@ -170,8 +294,10 @@ def main(argv=None):
     envs.Env(config.load()["active_env"])
     if not a.no_scheduler:
         scheduler.start()
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), H)
+    srv = Quiet(("127.0.0.1", a.port), H)
     print(f"Sanad {__version__} on http://127.0.0.1:{a.port}", flush=True)
+    print(f"Pairing token file (for Aura): {paths.home() / 'token'}", flush=True)
+    token()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
