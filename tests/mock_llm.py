@@ -14,6 +14,9 @@ PLAN = [  # (keyword in last user message, tool, args)
 ]
 
 
+HITS = {}
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -33,6 +36,19 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        m = body.get("model")
+        if m in ("flaky-model", "down-model", "limit-model"):
+            n = HITS[m] = HITS.get(m, 0) + 1
+            if m == "down-model" or (m == "flaky-model" and n <= 2) or (m == "limit-model" and n <= 1):
+                code = 429 if m == "limit-model" else 503
+                out = b'{"error":{"message":"overloaded"}}'
+                self.send_response(code)
+                if code == 429:
+                    self.send_header("Retry-After", "0")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+                return
         if body.get("model") == "gone-model":
             out = b'{"error":{"code":404,"message":"models/gone-model is no longer available to new users"}}'
             self.send_response(404)

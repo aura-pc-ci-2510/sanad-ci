@@ -157,6 +157,56 @@ class T(unittest.TestCase):
         # pinned model with a flash model available still recovers (retry uses the listing)
         self.assertIn("gone-model", ask("gone2", "hello"))
 
+    def test_retry_503_429_and_fallback_provider(self):
+        from sanad.core import provider
+        provider.BACKOFF[:] = [0, 0, 0]
+        base = config.load()["providers"]["custom"]["base_url"]
+        try:
+            for model in ("flaky-model", "limit-model"):  # 503 twice / 429 once, then success
+                envs.create("r_" + model)
+                e = envs.Env("r_" + model); s = e.settings(); s["model"] = model; e.save_settings(s)
+                self.assertIn("نموذج تجريبي", ask("r_" + model, "hello"))
+            # permanently down main provider -> second provider answers and says so
+            c = config.load()
+            c["providers"]["groq"].update({"base_url": base, "model": "mock"})
+            c["fallback"] = "groq"; config.save(c)
+            envs.create("r_down")
+            e = envs.Env("r_down"); s = e.settings(); s["model"] = "down-model"; e.save_settings(s)
+            res = ask("r_down", "hello")
+            self.assertIn("groq", res)
+            self.assertIn("نموذج تجريبي", res)
+            # no fallback configured -> clean error, no crash
+            c = config.load(); c["fallback"] = ""; config.save(c)
+            self.assertIn("503", ask("r_down", "hello"))
+        finally:
+            c = config.load(); c["fallback"] = ""; config.save(c)
+
+    def test_client_gone_is_quiet(self):
+        import socket, threading
+        from sanad import server
+        srv = server.Quiet(("127.0.0.1", 0), server.H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        errs = []
+        import sys
+        orig = srv.handle_error
+        srv.handle_error = lambda r, c: errs.append(sys.exc_info()[1]) if isinstance(sys.exc_info()[1], ConnectionError) else None
+        self.assertIsNotNone(orig)
+        sk = socket.create_connection(("127.0.0.1", srv.server_address[1]))
+        body = b'{"text":"hi"}'
+        sk.sendall(b"POST /api/chat/stream HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+        sk.close()
+        # the Quiet filter itself: a ConnectionError must not reach the real error printer
+        import io, contextlib
+        buf = io.StringIO()
+        try:
+            raise ConnectionAbortedError(10053, "WinError 10053")
+        except ConnectionAbortedError:
+            with contextlib.redirect_stderr(buf):
+                server.Quiet.handle_error(srv, None, ("127.0.0.1", 1))
+        self.assertEqual(buf.getvalue(), "")
+        import time; time.sleep(0.5)
+        srv.shutdown()
+
     def test_text_fallback_protocol(self):
         from sanad.core import agent as ag
         m = ag.FALLBACK.search('TOOL: calc {"expression": "1+1"}')

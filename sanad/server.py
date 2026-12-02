@@ -55,11 +55,15 @@ def allowed_origin(origin: str) -> bool:
     return bool(re.match(r"^http://(127\.0\.0\.1|localhost)(:\d+)?$", origin))
 
 
+class _Gone(Exception):
+    """The client closed the connection mid-stream; nothing more to send."""
+
+
 class Quiet(ThreadingHTTPServer):
     daemon_threads = True
 
     def handle_error(self, request, client_address):
-        if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+        if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionError)):
             super().handle_error(request, client_address)
 
 
@@ -194,11 +198,17 @@ class H(BaseHTTPRequestHandler):
                 self.end_headers()
 
                 def out(k, d):
-                    self.wfile.write((json.dumps({"kind": k, **d}, ensure_ascii=False) + "\n").encode())
-                    self.wfile.flush()
+                    try:
+                        self.wfile.write((json.dumps({"kind": k, **d}, ensure_ascii=False) + "\n").encode())
+                        self.wfile.flush()
+                    except (ConnectionError, OSError):   # client left (WinError 10053/10054, broken pipe)
+                        raise _Gone()
                 a = Agent(body.get("env", "default"), body.get("lang"))
-                ans = a.ask(body["text"], asker=make_asker(), on_event=out, on_token=True)
-                out("done", {"answer": ans, "ram_mb": sysinfo.rss_mb()})
+                try:
+                    ans = a.ask(body["text"], asker=make_asker(), on_event=out, on_token=True)
+                    out("done", {"answer": ans, "ram_mb": sysinfo.rss_mb()})
+                except _Gone:
+                    pass
                 return
             if path == "/api/approve":
                 with LOCK:
@@ -229,7 +239,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True})
             if path == "/api/config":
                 cfg = config.load()
-                for k in ("language", "active_env", "provider"):
+                for k in ("language", "active_env", "provider", "fallback"):
                     if k in body:
                         cfg[k] = body[k]
                 for pn, pv in (body.get("providers") or {}).items():
@@ -241,6 +251,8 @@ class H(BaseHTTPRequestHandler):
                         cur["api_key"] = pv["api_key"]
                 config.save(cfg)
                 return self._send(200, {"ok": True})
+        except (ConnectionError, _Gone):
+            return
         except Exception as e:
             return self._send(500, {"error": f"{type(e).__name__}: {e}"})
         self._send(404, {"error": "not found"})

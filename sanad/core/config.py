@@ -7,10 +7,15 @@ DEFAULT = {
     "language": "ar",
     "active_env": "default",
     "provider": "ollama",
+    "fallback": "",   # name of a second provider used when the main one is busy or down
     "providers": {
         "ollama": {"base_url": "http://localhost:11434/v1", "model": "qwen2.5:3b", "api_key": "", "api_key_env": ""},
         "gemini": {"base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
                    "model": "gemini-flash-latest", "api_key": "", "api_key_env": "GEMINI_API_KEY"},
+        "groq": {"base_url": "https://api.groq.com/openai/v1", "model": "llama-3.3-70b-versatile",
+                 "api_key": "", "api_key_env": "GROQ_API_KEY"},
+        "openrouter": {"base_url": "https://openrouter.ai/api/v1", "model": "meta-llama/llama-3.3-70b-instruct:free",
+                       "api_key": "", "api_key_env": "OPENROUTER_API_KEY"},
         "custom": {"base_url": "", "model": "", "api_key": "", "api_key_env": "SANAD_API_KEY"},
     },
 }

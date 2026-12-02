@@ -1,5 +1,6 @@
 """OpenAI-compatible chat client (Ollama, Gemini's OpenAI endpoint, LM Studio, ...)."""
 import json
+import time
 import urllib.request
 import urllib.error
 
@@ -10,7 +11,27 @@ class ProviderError(Exception):
         self.status = status
 
 
+BACKOFF = [0.6, 1.5, 3.5]   # seconds between retries on 429/503
+RETRY_CODES = (429, 503)
+
+
+def is_busy(e: "ProviderError") -> bool:
+    """Provider overloaded, rate limited or unreachable: worth a retry or a fallback provider."""
+    return e.status in (429, 500, 502, 503, 504) or e.status == 0
+
+
 def chat(p: dict, messages, tools=None, timeout=120, on_token=None):
+    """One chat call with short automatic retries on HTTP 429/503 (honours Retry-After, capped at 8 s)."""
+    for i in range(len(BACKOFF) + 1):
+        try:
+            return _chat_once(p, messages, tools, timeout, on_token)
+        except ProviderError as e:
+            if e.status not in RETRY_CODES or i >= len(BACKOFF):
+                raise
+            time.sleep(min(8.0, max(BACKOFF[i], getattr(e, "retry_after", 0))))
+
+
+def _chat_once(p: dict, messages, tools=None, timeout=120, on_token=None):
     if not p.get("base_url") or not p.get("model"):
         raise ProviderError("provider is not configured (base_url / model)")
     body = {"model": p["model"], "messages": messages, "temperature": 0.3}
@@ -29,7 +50,12 @@ def chat(p: dict, messages, tools=None, timeout=120, on_token=None):
                 return _read_stream(r, on_token)
             data = json.loads(r.read())
     except urllib.error.HTTPError as e:
-        raise ProviderError(f"HTTP {e.code}: {e.read()[:300].decode('utf-8','replace')}", e.code)
+        pe = ProviderError(f"HTTP {e.code}: {e.read()[:300].decode('utf-8','replace')}", e.code)
+        try:
+            pe.retry_after = float(e.headers.get("Retry-After") or 0)
+        except Exception:
+            pe.retry_after = 0
+        raise pe
     except Exception as e:
         raise ProviderError(str(e))
     try:

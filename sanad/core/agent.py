@@ -33,6 +33,24 @@ class Agent:
             p["model"] = st["model"]
         return p
 
+    def _chat(self, prov, emit, msgs, specs, on_token=None):
+        """Call the provider (it retries 429/503 itself). If it is still busy or down, try the
+        configured fallback provider once."""
+        try:
+            return provider.chat(prov, msgs, specs, on_token=on_token)
+        except provider.ProviderError as e:
+            fb = self.cfg.get("fallback") or ""
+            if not provider.is_busy(e) or not fb or fb == prov.get("name") or prov.get("_fb"):
+                raise
+            p2 = config.provider(self.cfg, fb)
+            if not p2.get("base_url") or not p2.get("model"):
+                raise
+            p2["_fb"] = True
+            emit("notice", {"text": f"provider {prov.get('name')} busy, using {fb}"})
+            m = provider.chat(p2, msgs, specs, on_token=on_token)
+            m["content"] = (m.get("content") or "") if m.get("tool_calls") else f"({i18n.t(self.lang, 'provider_fallback', old=prov.get('name'), new=fb)})\n" + (m.get("content") or "")
+            return m
+
     def _model_hint(self, prov, e):
         if not provider.is_model_missing(e):
             return str(e)
@@ -61,7 +79,7 @@ class Agent:
             config.save(cfg)
         emit("notice", {"text": f"model {old} unavailable, using {new}"})
         try:
-            m = provider.chat(prov, msgs, specs, on_token=(lambda x: emit("token", {"text": x})) if on_token else None)
+            m = self._chat(prov, emit, msgs, specs, on_token=(lambda x: emit("token", {"text": x})) if on_token else None)
         except provider.ProviderError:
             return None
         m["content"] = (m.get("content") or "") if m.get("tool_calls") else f"({i18n.t(self.lang, 'model_switched', old=old, new=new)})\n" + (m.get("content") or "")
@@ -93,7 +111,7 @@ class Agent:
         answer = ""
         for _ in range(int(st.get("max_steps", 8))):
             try:
-                m = provider.chat(prov, msgs, specs, on_token=(lambda x: emit("token", {"text": x})) if on_token else None)
+                m = self._chat(prov, emit, msgs, specs, on_token=(lambda x: emit("token", {"text": x})) if on_token else None)
             except provider.ProviderError as e:
                 m = self._recover_model(prov, e, st, msgs, specs, on_token, emit)
                 if m is None:
