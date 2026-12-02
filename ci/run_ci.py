@@ -78,6 +78,20 @@ def overflow_check():
                     m = ph.js(MEASURE) or {}
                     ok = bool(m) and m.get("w") == w and m["doc"] <= w and m["body"] <= w and not m["bad"]
                     step(f"fits {w}px: {tab}-{lang}", ok, json.dumps(m))
+                    if tab == "settings":
+                        c = ph.js("JSON.stringify({sec:document.querySelectorAll('#sets .sec').length})")
+                        if w == 390 and lang == "ar":
+                            for sid, nm in (("booster", "booster"), ("tools", "tools"), ("ollama", "ollama")):
+                                ph.js("document.querySelectorAll('#sets details').forEach(d=>d.open=false);var d=document.getElementById('sec-%s');d.open=true;if('%s'=='tools'){var g=d.querySelector('.tgroup');if(g)g.open=true}d.scrollIntoView();1" % (sid, sid))
+                                time.sleep(0.4); ph.shot(str(OUT / f"settings-{nm}-390.png"))
+                        ph.js("document.querySelectorAll('#sets details').forEach(d=>d.open=true),1")
+                        time.sleep(0.5)
+                        m2 = ph.js(MEASURE) or {}
+                        cnt = ph.js("JSON.stringify({sec:document.querySelectorAll('#sets .sec').length,rows:document.querySelectorAll('#sets .trow').length,ar:[...document.querySelectorAll('#sets .tname b')].filter(b=>/[\\u0600-\\u06FF]/.test(b.textContent)).length})")
+                        cnt = json.loads(cnt) if isinstance(cnt, str) else (cnt or {})
+                        ok2 = bool(m2) and m2["doc"] <= w and m2["body"] <= w and not m2["bad"]
+                        step(f"all settings sections open fit {w}px {lang}", ok2, json.dumps(m2))
+                        step(f"settings built {w} {lang}", cnt.get("sec", 0) >= 9 and cnt.get("rows", 0) >= 60 and (lang != "ar" or cnt.get("ar", 0) >= 60), json.dumps(cnt))
     except Exception as e:
         step("overflow check", False, repr(e))
     finally:

@@ -89,5 +89,6 @@
   "copy": "Copy",
   "copied": "Copied",
   "refresh": "Refresh",
-  "installed": "Installed models"
+  "installed": "Installed models",
+  "selfcheck_warn": "self-check: {why}"
 }

@@ -41,6 +41,7 @@ async function loadState() {
   $("lang").innerHTML = "";
   S.languages.forEach((l) => { const o = new Option(l.name, l.code); o.selected = l.code === S.config.language; $("lang").add(o); });
   drawChain();
+  if (window.buildSettings) buildSettings();
   const gb = $("guidebody"); gb.innerHTML = "";
   [1, 2, 3, 4, 5, 6].forEach((n) => { const w = document.createElement("div"); w.className = "gcard"; const t = document.createElement("b"); t.textContent = tr("g" + n + "_t"); const p = document.createElement("p"); p.textContent = tr("g" + n); w.append(t, p); gb.appendChild(w); });
   const tl = $("toollist"); tl.innerHTML = "";

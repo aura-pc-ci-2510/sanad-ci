@@ -79,3 +79,21 @@ html[dir=ltr] #drawer{transform:translateX(-100%);border-radius:0 24px 24px 0}
 .ostat select{width:100%;box-sizing:border-box;min-width:0}
 .ostat code{display:block;direction:ltr;text-align:left;background:#0b0e14;border:1px solid var(--line);border-radius:8px;padding:6px 10px;overflow-wrap:anywhere;font-size:13px}
 .ostatus.good{color:#2e9e5b}.ostatus.bad{color:#d4533b}
+#setsearch{width:100%;margin:6px 0 12px}
+.sec{border:1px solid var(--line);border-radius:14px;background:var(--card);margin:10px 0;padding:0}
+.sec>summary{cursor:pointer;padding:12px 14px;font-weight:600;list-style:none}
+.sec>summary::-webkit-details-marker{display:none}
+.sec>summary::after{content:"▾";float:inline-end;opacity:.6}
+.secbody{padding:4px 14px 14px;display:grid;gap:10px;min-width:0}
+.fld{display:grid;gap:4px;min-width:0}.fld input,.fld select,.fld textarea{width:100%}
+.chk{display:flex;gap:10px;align-items:center}.chk input{width:18px;height:18px;flex:none}
+.tgroup{border:1px solid var(--line);border-radius:10px;padding:0 8px}
+.tgroup>summary{cursor:pointer;padding:8px 4px}
+.trow{display:grid;grid-template-columns:auto 1fr;gap:6px 10px;align-items:center;padding:8px 0;border-top:1px solid var(--line);min-width:0}
+.trow .tname{display:grid;min-width:0}.trow .tname span{font-size:12px;overflow-wrap:anywhere}
+.trow .tmeta{grid-column:2;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.trow select{grid-column:2;width:100%}
+.trow code{font-size:11px;direction:ltr;overflow-wrap:anywhere}
+.rchip{display:inline-block;width:auto;font-size:11px;padding:1px 8px;border-radius:999px;border:1px solid var(--line)}
+.rchip.exec,.rchip.write{color:#e0a43b}.rchip.net{color:#5aa7e0}.rchip.read{color:#2e9e5b}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+html.compact .secbody{gap:6px}html.compact .trow{padding:4px 0}html.compact .wrap{padding-top:8px}

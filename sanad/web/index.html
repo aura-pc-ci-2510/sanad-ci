@@ -47,16 +47,18 @@
   <section id="p-tools" class="panel"><div class="wrap"><h2 data-i="tools"></h2><div id="toollist"></div></div></section>
   <section id="p-settings" class="panel"><div class="wrap">
     <h2 data-i="settings"></h2>
-    <div class="card">
-    <label data-i="language"></label><select id="lang"></select>
+    <input id="setsearch" type="search" autocomplete="off">
+    <div id="sets"></div>
+    <div id="legacy" hidden>
+      <select id="lang"></select>
+      <div id="chainbox"><h3 data-i="providers_title"></h3><p class="muted" data-i="providers_hint"></p><div id="chain"></div>
+      <p><button id="savecfg" data-i="save"></button> <span id="cfgmsg" class="muted"></span></p></div>
     </div>
-    <div class="card"><h3 data-i="providers_title"></h3><p class="muted" data-i="providers_hint"></p><div id="chain"></div>
-    <p><button id="savecfg" data-i="save"></button> <span id="cfgmsg" class="muted"></span></p>
-    </div></div>
-  </section>
+  </div></section>
   <section id="p-guide" class="panel"><div class="wrap"><h2 data-i="g_title"></h2><div id="guidebody"></div></div></section>
 </main>
 <div id="status" class="muted"><span data-i="ram"></span>: <b id="ram">-</b> MB</div>
 <script src="/app.js"></script>
+<script src="/settings.js"></script>
 </body>
 </html>

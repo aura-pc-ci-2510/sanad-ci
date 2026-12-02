@@ -6,7 +6,7 @@ fallback ("TOOL: name {json}") for models that cannot do native tool calls.
 import json
 import re
 import time
-from . import config, i18n, permissions, provider, registry
+from . import booster, config, i18n, permissions, provider, registry, toolmeta
 from .envs import Env
 
 FALLBACK = re.compile(r"TOOL:\s*([a-z_0-9]+)\s*(\{.*\})?", re.S)
@@ -80,6 +80,10 @@ class Agent:
             if st.get("model") and name == home:
                 prov["model"] = st["model"]
             msgs_c, specs_c = msgs, specs
+            g = self.cfg.get("gen") or {}
+            prov["temperature"] = g.get("temperature", 0.3)
+            if g.get("max_tokens"):
+                prov["max_tokens"] = int(g["max_tokens"])
             if name == "ollama":
                 stt = provider.ollama_status(prov["base_url"])
                 if stt["state"] != "running":
@@ -89,9 +93,16 @@ class Agent:
                         continue
                     raise err
                 prov["model"] = prov.get("model") or stt["pick"]
-                prov["max_tokens"], prov["timeout"] = 700, 300
-                msgs_c = lite_msgs(msgs, getattr(self, "_lite_system", LITE_SYSTEM["en"]))
-                specs_c = lite_specs(specs, getattr(self, "_enabled", None))
+                o = self.cfg.get("ollama_opts") or {}
+                prov["max_tokens"], prov["timeout"] = int(o.get("max_tokens") or 700), int(o.get("timeout") or 300)
+                prov["temperature"] = o.get("temperature", 0.2)
+                msgs_c, specs_c = self._small_model_prompt(msgs, specs)
+                ctx = int(o.get("num_ctx") or 2048)
+                bo = {**booster.DEFAULT, **(self.cfg.get("booster") or {})}
+                if bo["auto_ctx"]:
+                    ctx = booster.auto_ctx(msgs_c, specs_c, prov["max_tokens"], int(bo["max_ctx"]))
+                prov["extra_body"] = {"keep_alive": o.get("keep_alive", "5m"), "options": {"num_ctx": ctx}}
+                self.last_ctx = ctx
             try:
                 try:
                     m = provider.chat(prov, msgs_c, specs_c, on_token=tok, retries=True if i == len(names) - 1 else 1)
@@ -120,6 +131,37 @@ class Agent:
             emit("provider", {"name": name})
             return m, prov
         raise last
+
+    def _small_model_prompt(self, msgs, specs):
+        """Prompt for a small local model. With the booster: routed tools (3-6), Arabic few-shot,
+        only the memory related to the request, and a stable prefix (no clock, sorted tools)."""
+        bo = {**booster.DEFAULT, **(self.cfg.get("booster") or {})}
+        enabled = getattr(self, "_enabled", None)
+        base = getattr(self, "_lite_system", LITE_SYSTEM["en"])
+        if not bo["route"]:
+            specs_c = lite_specs(specs, enabled)
+        else:
+            sticky = [n for n in getattr(self, "_used", []) if any(s["function"]["name"] == n for s in specs)]
+            specs_c = booster.route(getattr(self, "_cur_text", ""), specs, toolmeta.info, bo["k"], sticky)
+        names = [s["function"]["name"] for s in specs_c]
+        sysmsg = base
+        if bo["fewshot"]:
+            sysmsg += booster.fewshot(names)
+        if bo["memory"]:
+            sysmsg += self._related_memory(getattr(self, "_cur_text", ""))
+        if not bo["prefix"]:
+            sysmsg += f"\nTime: {time.strftime('%Y-%m-%d %H:%M')}."
+        return lite_msgs(msgs, sysmsg), specs_c
+
+    def _related_memory(self, text):
+        try:
+            with self.env.db() as c:
+                facts = [r["fact"] for r in c.execute("SELECT fact FROM memory ORDER BY id DESC LIMIT 200")]
+                notes = [f"{r['title']}: {r['body']}"[:160] for r in c.execute("SELECT title, body FROM notes ORDER BY id DESC LIMIT 100")]
+        except Exception:
+            return ""
+        rel = booster.relevant(text, facts, 4) + booster.relevant(text, notes, 2)
+        return ("\nمعلومات ذات صلة: " + "؛ ".join(rel)) if rel else ""
 
     def _model_hint(self, prov, e):
         if not provider.is_model_missing(e):
@@ -167,9 +209,9 @@ class Agent:
         parts.append(f"Environment: {self.env.name}. Time: {time.strftime('%Y-%m-%d %H:%M')}.")
         return "\n".join(p for p in parts if p)
 
-    def ask(self, text: str, asker=None, on_event=None, save=True, on_token=None):
-        """Run one user turn. Returns the final answer text."""
-        emit = on_event or (lambda *a: None)
+    def _turn(self, text, asker, emit, on_token, extra=""):
+        """One model/tool loop for one request. Returns (answer, info)."""
+        self._cur_text = text
         st = self.env.settings()
         prov = self._provider(st)
         enabled = st.get("enabled_tools") or None
@@ -179,11 +221,13 @@ class Agent:
         names = ", ".join(s["function"]["name"] for s in specs)
         msgs = [{"role": "system", "content": self.system_prompt(st) + "\n" + FALLBACK_NOTE + names}]
         msgs += self.env.history(12)
-        msgs.append({"role": "user", "content": text})
-        if save:
-            self.env.add_message("user", text)
+        msgs.append({"role": "user", "content": text + extra})
         ctx = registry.Context(self.env, self.lang)
         answer = ""
+        bo = {**booster.DEFAULT, **(self.cfg.get("booster") or {})}
+        info = {"risky": False, "tools": []}
+        retried = False
+        self._used = []
         for _ in range(int(st.get("max_steps", 8))):
             try:
                 m, prov = self._chat(st, emit, msgs, specs, on_token=bool(on_token))
@@ -193,13 +237,24 @@ class Agent:
             calls = m.get("tool_calls") or []
             content = m.get("content") or ""
             if not calls:
-                fb = FALLBACK.search(content)
-                if fb and fb.group(1) in registry.TOOLS:
-                    try:
-                        args = json.loads(fb.group(2) or "{}")
-                    except Exception:
-                        args = {}
-                    calls = [{"id": "fb", "function": {"name": fb.group(1), "arguments": json.dumps(args)}, "_fb": True}]
+                allowed = {n: registry.TOOLS[n] for n in registry.TOOLS if not enabled or n in enabled}
+                pc = booster.parse_call(content, allowed) if bo["repair"] else None
+                if pc is None and not bo["repair"]:
+                    fb = FALLBACK.search(content)
+                    if fb and fb.group(1) in allowed:
+                        try:
+                            pc = (fb.group(1), json.loads(fb.group(2) or "{}"), True)
+                        except Exception:
+                            pc = (fb.group(1), {}, True)
+                bad = pc is not None and (not pc[2] or not pc[0] or booster.missing_required(allowed[pc[0]], pc[1]))
+                if bad and not retried:      # one strict retry with the exact format
+                    retried = True
+                    msgs.append({"role": "assistant", "content": content})
+                    names_hint = pc[0] if pc and pc[0] else "calc"
+                    msgs.append({"role": "user", "content": 'Wrong format. Reply with ONE line only: TOOL: ' + names_hint + ' {"arg": "value"}'})
+                    continue
+                if pc is not None and not bad:
+                    calls = [{"id": "fb", "function": {"name": pc[0], "arguments": json.dumps(pc[1], ensure_ascii=False)}, "_fb": True}]
             if not calls:
                 answer = content
                 break
@@ -214,13 +269,21 @@ class Agent:
                 except Exception:
                     args = {}
                 emit("tool", {"name": name, "args": args})
+                info["tools"].append(name)
                 t = registry.TOOLS.get(name)
                 if not t:
                     out = "error: unknown tool"
                 elif not permissions.decide(st, t, args, asker):
                     out = i18n.t(self.lang, "denied")
                 else:
-                    out = registry.run(name, ctx, args)
+                    cached = booster.tool_cache_get(name, args) if bo["cache"] else None
+                    out = cached if cached is not None else registry.run(name, ctx, args)
+                    if cached is None and bo["cache"] and not out.startswith("error"):
+                        booster.tool_cache_put(name, args, out)
+                    if t["risk"] in ("write", "exec"):
+                        info["risky"] = True
+                    if name not in self._used:
+                        self._used.append(name)
                 if st.pop("_dirty", False):
                     self.env.save_settings(st)
                 emit("result", {"name": name, "result": out[:500]})
@@ -230,6 +293,61 @@ class Agent:
                     msgs.append({"role": "tool", "tool_call_id": c.get("id", ""), "content": out})
         else:
             answer = i18n.t(self.lang, "too_many_steps")
+        return answer, info
+
+    def _facts_sig(self):
+        try:
+            with self.env.db() as c:
+                return str(c.execute("SELECT COUNT(*), COALESCE(MAX(id),0) FROM memory").fetchone()[:]) + str(c.execute("SELECT COUNT(*), COALESCE(MAX(id),0) FROM notes").fetchone()[:])
+        except Exception:
+            return ""
+
+    def _selfcheck(self, text, answer, info, st, emit):
+        """Optional one-line check after a risky action. Never replaces the answer, only adds a warning."""
+        msgs = [{"role": "system", "content": "Check the answer against the request. Reply exactly OK, or NO: <short reason>."},
+                {"role": "user", "content": f"Request: {text[:300]}\nTools run: {', '.join(info['tools'])}\nAnswer: {answer[:500]}"}]
+        try:
+            prov = self._provider(st)
+            m = provider.chat(prov, msgs, None, retries=False)
+            r = (m.get("content") or "").strip()
+            if r.upper().startswith("NO"):
+                return answer + "\n(" + i18n.t(self.lang, "selfcheck_warn", why=r[2:].lstrip(": ")[:120]) + ")"
+        except provider.ProviderError:
+            pass
+        return answer
+
+    def ask(self, text: str, asker=None, on_event=None, save=True, on_token=None):
+        """Run one user turn. Returns the final answer text."""
+        emit = on_event or (lambda *a: None)
+        st = self.env.settings()
+        bo = {**booster.DEFAULT, **(self.cfg.get("booster") or {})}
+        key = booster.ans_key(self.env.name, text, st.get("model") or self.cfg.get("last_ok", ""), self._facts_sig() + self.lang)
+        if save:
+            self.env.add_message("user", text)
+        if bo["cache"]:
+            hit = booster.ans_cache_get(key)
+            if hit:
+                emit("notice", {"text": "cache"})
+                if save:
+                    self.env.add_message("assistant", hit)
+                return hit
+        steps = booster.split_steps(text) if bo["plan"] else [text]
+        used = {"risky": False, "tools": []}
+        if len(steps) > 1:
+            outs = []
+            for i, stp in enumerate(steps, 1):
+                extra = ("\n(Previous result: " + outs[-1][1][:300] + ")") if outs else ""
+                emit("notice", {"text": f"step {i}/{len(steps)}: {stp[:60]}"})
+                a, inf = self._turn(stp, asker, emit, on_token, extra)
+                outs.append((stp, a))
+                used["risky"] |= inf["risky"]; used["tools"] += inf["tools"]
+            answer = "\n".join(f"{i}) {a}" for i, (_, a) in enumerate(outs, 1))
+        else:
+            answer, used = self._turn(text, asker, emit, on_token)
+        if bo["selfcheck"] and used["risky"]:
+            answer = self._selfcheck(text, answer, used, st, emit)
+        if bo["cache"] and not used["tools"]:
+            booster.ans_cache_put(key, text, answer)
         if save:
             self.env.add_message("assistant", answer)
         return answer

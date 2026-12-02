@@ -9,6 +9,7 @@ DEFAULT_SETTINGS = {
     "provider": "",          # empty = use the global one
     "model": "",
     "policy": {"read": "allow", "write": "ask", "exec": "ask", "net": "allow"},
+    "tool_policy": {},        # per tool: ask | allow | deny (empty = follow the risk policy)
     "always_allow": [],       # tool names approved with "always"
     "enabled_tools": [],      # empty = all
     "max_steps": 8,

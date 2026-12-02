@@ -7,9 +7,14 @@ Non-interactive runs (scheduled tasks) pass asker=None: anything needing 'ask' i
 
 def decide(env_settings: dict, tool: dict, args: dict, asker):
     name = tool["name"]
-    if name in env_settings.get("always_allow", []):
+    tp = (env_settings.get("tool_policy") or {}).get(name)   # per-tool level set in Settings
+    if tp == "deny":
+        return False
+    if tp == "allow":
         return True
-    mode = env_settings["policy"].get(tool["risk"], "ask")
+    if tp != "ask" and name in env_settings.get("always_allow", []):
+        return True
+    mode = "ask" if tp == "ask" else env_settings["policy"].get(tool["risk"], "ask")
     if mode == "allow":
         return True
     if mode == "deny":

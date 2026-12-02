@@ -89,5 +89,6 @@
   "copy": "نسخ",
   "copied": "تم النسخ",
   "refresh": "تحديث",
-  "installed": "النماذج المثبّتة"
+  "installed": "النماذج المثبّتة",
+  "selfcheck_warn": "مراجعة تلقائية: {why}"
 }

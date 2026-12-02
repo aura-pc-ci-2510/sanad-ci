@@ -35,9 +35,11 @@ def chat(p: dict, messages, tools=None, timeout=120, on_token=None, retries=True
 def _chat_once(p: dict, messages, tools=None, timeout=120, on_token=None):
     if not p.get("base_url") or not p.get("model"):
         raise ProviderError("provider is not configured (base_url / model)")
-    body = {"model": p["model"], "messages": messages, "temperature": 0.3}
+    body = {"model": p["model"], "messages": messages, "temperature": p.get("temperature", 0.3)}
     if p.get("max_tokens"):
         body["max_tokens"] = p["max_tokens"]
+    if p.get("extra_body"):
+        body.update(p["extra_body"])
     if tools:
         body["tools"] = tools
     if on_token:
@@ -182,3 +184,13 @@ def ollama_status(base_url="http://127.0.0.1:11434/v1", timeout=1.5, fresh=False
     out = {"state": "running" if ms else "no_model", "models": ms, "pick": ms[0]["name"] if ms else "", "pull": PULL_CMD}
     _OLLAMA_CACHE[root] = (time.time(), out)
     return out
+
+
+def ollama_unload(base_url, model, timeout=10):
+    """Free the model's RAM now: Ollama's native API unloads a model when keep_alive is 0."""
+    root = base_url.rstrip("/")
+    root = root[:-3] if root.endswith("/v1") else root
+    req = urllib.request.Request(root + "/api/generate", data=json.dumps({"model": model, "keep_alive": 0}).encode(),
+                                 method="POST", headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.status == 200

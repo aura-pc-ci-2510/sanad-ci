@@ -13,6 +13,7 @@ from urllib.parse import urlparse, parse_qs
 
 from . import __version__
 from .core import provider as provider_mod
+from .core import toolmeta
 from .core import config, envs, i18n, paths, registry, scheduler, sysinfo
 from .core.agent import Agent
 
@@ -136,6 +137,8 @@ class H(BaseHTTPRequestHandler):
             return self._send(401, {"error": "token required"})
         if u.path.startswith("/api/") and not self._auth():
             return self._send(401, {"error": "token required"})
+        if u.path == "/api/storage":
+            return self._send(200, _storage())
         if u.path == "/api/ollama":
             cfg = config.load()
             st = provider_mod.ollama_status(config.provider(cfg, "ollama").get("base_url") or "http://127.0.0.1:11434/v1", fresh=True)
@@ -148,7 +151,8 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, {
                 "version": __version__, "config": config.public(cfg), "envs": envs.list_envs(),
                 "languages": i18n.languages(),
-                "tools": [{"name": t["name"], "risk": t["risk"], "description": t["description"]} for t in registry.TOOLS.values()],
+                "tools": [{"name": t["name"], "risk": t["risk"], "description": t["description"], **toolmeta.info(t["name"])} for t in registry.TOOLS.values()],
+                "groups": toolmeta.GROUPS,
                 "ram_mb": sysinfo.rss_mb()})
         if u.path == "/api/i18n":
             return self._send(200, i18n.load(q.get("lang", ["ar"])[0]))
@@ -231,7 +235,7 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/env/settings":
                 e = envs.Env(body["name"])
                 s = e.settings()
-                for k in ("system_prompt", "provider", "model", "max_steps", "enabled_tools"):
+                for k in ("system_prompt", "provider", "model", "max_steps", "enabled_tools", "tool_policy"):
                     if k in body["settings"]:
                         s[k] = body["settings"][k]
                 s["policy"].update(body["settings"].get("policy", {}))
@@ -254,6 +258,17 @@ class H(BaseHTTPRequestHandler):
                             cur[k] = pv[k]
                     if pv.get("api_key"):
                         cur["api_key"] = pv["api_key"]
+                for grp, keys in (("gen", {"temperature": float, "max_tokens": int}),
+                                  ("ollama_opts", {"keep_alive": str, "num_ctx": int, "temperature": float, "max_tokens": int, "timeout": int}),
+                                  ("ui", {"font": str, "compact": bool, "theme": str}),
+                                  ("booster", {"route": bool, "fewshot": bool, "memory": bool, "prefix": bool, "auto_ctx": bool,
+                                               "repair": bool, "plan": bool, "cache": bool, "selfcheck": bool, "k": int, "max_ctx": int})):
+                    for k, typ in keys.items():
+                        if k in (body.get(grp) or {}):
+                            try:
+                                cfg[grp][k] = typ(body[grp][k])
+                            except (TypeError, ValueError):
+                                pass
                 if isinstance(body.get("chain"), list):
                     seen, chain = set(), []
                     for c in body["chain"]:
@@ -268,6 +283,33 @@ class H(BaseHTTPRequestHandler):
                         cfg["providers"][n]["api_key"] = ""
                 config.save(cfg)
                 return self._send(200, {"ok": True})
+            if path == "/api/config/reset":
+                old = config.load()
+                new = json.loads(json.dumps(config.DEFAULT))
+                for n, p in old["providers"].items():   # settings reset, keys kept
+                    new["providers"].setdefault(n, {})["api_key"] = p.get("api_key", "")
+                new["language"] = old["language"]
+                config.save(new)
+                return self._send(200, {"ok": True})
+            if path == "/api/env/memory/clear":
+                e = envs.Env(body["name"])
+                what = body.get("what")
+                tbl = {"memory": "memory", "notes": "notes", "history": "messages", "schedules": "schedules"}.get(what)
+                if not tbl:
+                    return self._send(400, {"error": "unknown"})
+                with e.db() as c:
+                    c.execute(f"DELETE FROM {tbl}")
+                return self._send(200, {"ok": True})
+            if path == "/api/ollama/unload":
+                cfg = config.load()
+                st = provider_mod.ollama_status(config.provider(cfg, "ollama")["base_url"], fresh=True)
+                m = cfg["providers"]["ollama"].get("model") or st["pick"]
+                if st["state"] != "running" or not m:
+                    return self._send(200, {"ok": False})
+                try:
+                    return self._send(200, {"ok": provider_mod.ollama_unload(config.provider(cfg, "ollama")["base_url"], m)})
+                except Exception:
+                    return self._send(200, {"ok": False})
             if path == "/api/provider/test":
                 cfg = config.load()
                 n = body.get("name")
@@ -295,6 +337,24 @@ class H(BaseHTTPRequestHandler):
         except Exception as e:
             return self._send(500, {"error": f"{type(e).__name__}: {e}"})
         self._send(404, {"error": "not found"})
+
+
+def _storage():
+    root = paths.home()
+    def size(p):
+        return sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) if p.exists() else 0
+    out = []
+    for n in envs.list_envs():
+        e = envs.Env(n)
+        row = {"name": n, "files_kb": size(e.files) // 1024, "db_kb": e.db_path.stat().st_size // 1024 if e.db_path.exists() else 0}
+        try:
+            with e.db() as c:
+                for t in ("messages", "notes", "memory", "schedules"):
+                    row[t] = c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+        except Exception:
+            pass
+        out.append(row)
+    return {"home": str(root), "total_kb": size(root) // 1024, "envs": out, "version": __version__}
 
 
 def _openai_chat(self, body):

@@ -14,6 +14,11 @@ DEFAULT = {
         {"name": "ollama", "enabled": True},
         {"name": "custom", "enabled": True},
     ],
+    "gen": {"temperature": 0.3, "max_tokens": 0},                       # all providers (0 = provider default)
+    "ollama_opts": {"keep_alive": "5m", "num_ctx": 2048, "temperature": 0.2, "max_tokens": 700, "timeout": 300},
+    "booster": {"route": True, "fewshot": True, "memory": True, "prefix": True, "auto_ctx": True,
+                "repair": True, "plan": True, "cache": True, "selfcheck": False, "k": 5, "max_ctx": 4096},
+    "ui": {"font": "normal", "compact": False, "theme": "dark"},
     "last_ok": "", "last_ok_ts": 0,
     "providers": {
         "ollama": {"base_url": "http://127.0.0.1:11434/v1", "model": "", "api_key": "", "api_key_env": ""},
@@ -47,6 +52,8 @@ def load() -> dict:
                 if k == "providers":
                     for pn, pv in v.items():
                         cfg["providers"].setdefault(pn, {}).update(pv)
+                elif k in ("gen", "ollama_opts", "ui", "booster") and isinstance(v, dict):
+                    cfg[k].update(v)
                 elif k != "chain":
                     cfg[k] = v
         except Exception:
