@@ -124,7 +124,7 @@ try:
         raise SystemExit("server did not start")
     report["ram_mb"]["idle"] = st["ram_mb"]
     step("server starts", True, f"{len(st['tools'])} tools, langs " + ",".join(l["code"] for l in st["languages"]))
-    api("/api/config", {"provider": "custom", "providers": {"custom": {"base_url": f"http://127.0.0.1:{MPORT}/v1", "model": "mock"}}})
+    api("/api/config", {"provider": "custom", "providers": {"custom": {"base_url": f"http://127.0.0.1:{MPORT}/v1", "model": "mock"}}, "booster": {"fast": False, "tpl": False}})
     api("/api/env/create", {"name": "عمل"})
     api("/api/env/create", {"name": "personal"})
     api("/api/env/settings", {"name": "عمل", "settings": {"policy": {"write": "allow"}}})
@@ -139,6 +139,15 @@ try:
     sreq = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/chat/stream", data=json.dumps({"env": "عمل", "text": "hello"}).encode(), headers={"X-Sanad": "1", "Content-Type": "application/json"})
     evs = [json.loads(l) for l in urllib.request.urlopen(sreq, timeout=60).read().decode().splitlines() if l]
     step("streaming tokens", sum(e["kind"] == "token" for e in evs) > 1 and evs[-1]["kind"] == "done", f"{len(evs)} events")
+    api("/api/config", {"booster": {"fast": True}})
+    t0 = time.perf_counter()
+    r = api("/api/chat", {"env": "عمل", "text": "احسب 12*7"})
+    dt = (time.perf_counter() - t0) * 1000
+    step("fast path: calc answered without the model", "84" in r["answer"] and (r.get("fast") or {}).get("rule") == "calc", f"{dt:.1f} ms over HTTP, server {r.get('fast')}")
+    sreq = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/chat/stream", data=json.dumps({"env": "عمل", "text": "مرحبا"}).encode(), headers={"X-Sanad": "1", "Content-Type": "application/json"})
+    evs = [json.loads(l) for l in urllib.request.urlopen(sreq, timeout=60).read().decode().splitlines() if l]
+    step("fast path: greeting streams done with badge info", evs[-1]["kind"] == "done" and bool(evs[-1].get("fast")), json.dumps(evs[-1], ensure_ascii=False)[:160])
+    report["fast_ms_http"] = round(dt, 1)
     step("environment isolation", not (Path(HOME) / "envs" / "personal" / "files" / "hello.txt").exists())
     # permission prompt through the real HTTP flow
     res = {}

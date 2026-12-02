@@ -179,7 +179,7 @@ async function send(e) {
         const ev = JSON.parse(line);
         if (ev.kind === "token") { wait.remove(); if (!bot) bot = add("bot", ""); bot.textContent += ev.text; $("log").scrollTop = 1e9; }
         else if (ev.kind === "tool") { wait.remove(); bot = null; add("tool", tr("tool_used") + ": " + ev.name + " " + JSON.stringify(ev.args).slice(0, 160)); }
-        else if (ev.kind === "done") { wait.remove(); if (!bot) add("bot", ev.answer || ""); if (ev.ram_mb) $("ram").textContent = ev.ram_mb; }
+        else if (ev.kind === "done") { wait.remove(); if (!bot) bot = add("bot", ev.answer || ""); if (ev.fast && bot) { const bd = document.createElement("span"); bd.className = "fastbadge"; bd.textContent = Math.max(1, Math.round(ev.fast.ms)) + " ms · " + tr("fast_badge"); bot.appendChild(bd); } if (ev.ram_mb) $("ram").textContent = ev.ram_mb; }
       }
     }
   } catch (err) { wait.textContent = String(err); }

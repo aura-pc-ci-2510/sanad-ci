@@ -138,6 +138,7 @@ class Agentic(unittest.TestCase):
         cls.sv = ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=cls.sv.serve_forever, daemon=True).start()
         c = config.load()
+        c["booster"] = {"fast": False, "tpl": False, "warm": False}
         c["providers"]["ollama"].update(base_url=f"http://127.0.0.1:{cls.sv.server_address[1]}/v1", model="")
         c["chain"] = [{"name": "ollama", "enabled": True}] + [{"name": n, "enabled": False} for n in c["providers"] if n != "ollama"]
         config.save(c)
@@ -208,6 +209,7 @@ class Llama1b(unittest.TestCase):
         cls.sv = ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=cls.sv.serve_forever, daemon=True).start()
         c = config.load()
+        c["booster"] = {"fast": False, "tpl": False, "warm": False}
         c["providers"]["ollama"].update(base_url=f"http://127.0.0.1:{cls.sv.server_address[1]}/v1", model="")
         c["chain"] = [{"name": "ollama", "enabled": True}] + [{"name": n, "enabled": False} for n in c["providers"] if n != "ollama"]
         config.save(c)
@@ -259,6 +261,93 @@ class Llama1b(unittest.TestCase):
         est = booster.est_tokens(b["messages"], b.get("tools"))
         self.assertLessEqual(est, 1500)
         self.assertLessEqual(len(b.get("tools") or []), 6)
+
+
+class FastPath(unittest.TestCase):
+    def setUp(self):
+        c = config.load(); c["booster"].update(fast=True, tpl=True, stable=True, warm=False, cache=True); config.save(c)
+        self._chat = provider.chat
+        def boom(*a, **k): raise AssertionError("model must not be called on the fast path")
+        provider.chat = boom
+
+    def tearDown(self):
+        provider.chat = self._chat
+
+    def test_matcher(self):
+        from sanad.core import fast
+        want = {"مرحبا": "greet", "السلام عليكم": "greet", "hi": "greet", "شكرا لك": "thanks", "كم الساعة؟": "time", "what time is it": "time",
+                "احسب 12*(3+4)": "calc", "٥ زائد ٣": "calc", "كم يساوي 6 × 7": "calc", "اضف ملاحظة: شراء حليب": "note_add", "add note buy milk": "note_add",
+                "اعرض الملفات": "fs_list", "اقرأ ملف a.txt": "fs_read", "تذكر أن اسمي فتحي": "remember", "ماذا تتذكر": "recall",
+                "حول 5 كم إلى ميل": "convert", "convert 100 f to c": "convert", "اضف مهمة اتصل بأحمد": "todo_add", "مهامي": "todo_list",
+                "من انت": "who", "who are you": "who", "معلومات النظام": "sysinfo", "مساحة القرص": "disk", "اقرأ الحافظة": "clip"}
+        for t, k in want.items():
+            m = fast.match(t)
+            self.assertTrue(m and m[1] == k, (t, m))
+        for t in ["ما هي عاصمة فرنسا", "اشرح لي الفيزياء 2+2", "اكتب لي قصيدة", "12", "كم عمرك", "تذكر", "حول الي pdf"]:
+            self.assertIsNone(fast.match(t), t)
+
+    def test_answers_without_model_and_speed(self):
+        import time
+        envs.create("fp1")
+        ev = []
+        t0 = time.perf_counter()
+        r = Agent("fp1", "ar").ask("احسب 12*7", on_event=lambda k, d: ev.append(k))
+        self.assertIn("84", r); self.assertEqual(ev[:2], ["tool", "result"])
+        ms = []
+        for q in ["مرحبا", "كم الساعة", "احسب 3+4", "اعرض الملفات", "اضف ملاحظة: اختبار السرعة", "ماذا تتذكر", "من انت"]:
+            a = time.perf_counter(); Agent("fp1", "ar").ask(q, save=False); ms.append((time.perf_counter() - a) * 1000)
+        self.assertLess(sum(ms) / len(ms), 50)
+        self.assertLess(max(ms), 150)
+        ag = Agent("fp1", "ar"); ag.ask("من انت", save=False)
+        self.assertEqual(ag.last_fast["rule"], "who")
+
+    def test_permissions_and_dups(self):
+        envs.create("fp2")
+        ag = Agent("fp2", "ar")
+        r = ag.ask("اضف ملاحظة: شراء خبز", asker=None)            # write needs approval: denied without an asker
+        self.assertNotIn("تم حفظ", r)
+        st = ag.env.settings(); st["policy"]["write"] = "allow"; ag.env.save_settings(st)
+        self.assertIn("تم حفظ", Agent("fp2", "ar").ask("اضف ملاحظة: شراء خبز"))
+        self.assertIn("محفوظة", Agent("fp2", "ar").ask("اضف ملاحظة: شراء خبز"))
+        st["tool_policy"] = {"note_add": "deny"}; ag.env.save_settings(st)
+        self.assertNotIn("تم حفظ", Agent("fp2", "ar").ask("اضف ملاحظة: شيء آخر"))
+        self.assertIn("Hello", Agent("fp2", "ar").ask("hello"))
+
+    def test_templates(self):
+        from sanad.core import fast
+        self.assertIn("hello.txt", fast.tool_sentence("fs_write", {"path": "hello.txt", "content": "x"}, "ok", "اكتب ملفا"))
+        self.assertTrue(fast.tool_sentence("fs_write", {"path": "a"}, "error: x", "write").startswith("Could not"))
+        self.assertIsNone(fast.tool_sentence("web_fetch", {}, "page", "x"))
+        self.assertIn("الأربعاء", fast.tool_sentence("now", {}, "Wednesday 2026-12-02 10:00:00", "كم الساعة"))
+
+    def test_stable_prefix(self):
+        from sanad.core import agent as agmod
+        envs.create("fp3")
+        specs = registry.specs(None)
+        def prefixes(stable):
+            c = config.load(); c["booster"]["stable"] = stable; config.save(c)
+            out = set()
+            for q, _t in ROUTE_SET:
+                ag = Agent("fp3", "ar"); ag._enabled = None; ag._used = []; ag._cur_text = q; ag._chitchat = False
+                ag._lite_system = agmod.LITE_SYSTEM["ar"]
+                ag._small_model_prompt([{"role": "system", "content": "x"}, {"role": "user", "content": q}], specs)
+                out.add(ag.last_prefix)
+            return len(out)
+        self.assertEqual(prefixes(True), 1)       # same system + tool list for every request
+        self.assertGreater(prefixes(False), 5)    # routed lists differ per request
+        c = config.load(); c["booster"]["stable"] = True; config.save(c)
+
+    def test_warm_request(self):
+        got = []
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_POST(self):
+                got.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"{}")
+        sv = ThreadingHTTPServer(("127.0.0.1", 0), H); threading.Thread(target=sv.serve_forever, daemon=True).start()
+        self.assertTrue(provider.ollama_warm(f"http://127.0.0.1:{sv.server_address[1]}/v1", "qwen2.5:1.5b", "2m", 2048))
+        self.assertEqual(got[0][0], "/api/generate")
+        self.assertEqual((got[0][1]["prompt"], got[0][1]["keep_alive"], got[0][1]["options"]["num_ctx"]), ("", "2m", 2048))
 
 
 if __name__ == "__main__":

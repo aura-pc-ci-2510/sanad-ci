@@ -97,3 +97,4 @@ html[dir=ltr] #drawer{transform:translateX(-100%);border-radius:0 24px 24px 0}
 .rchip.exec,.rchip.write{color:#e0a43b}.rchip.net{color:#5aa7e0}.rchip.read{color:#2e9e5b}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
 html.compact .secbody{gap:6px}html.compact .trow{padding:4px 0}html.compact .wrap{padding-top:8px}
+.fastbadge{display:inline-block;margin-inline-start:8px;font-size:11px;padding:1px 8px;border-radius:999px;background:#1f3b2c;color:#6fd39a;border:1px solid #2e6b49;vertical-align:middle;direction:ltr;white-space:nowrap}

@@ -92,5 +92,6 @@
   "installed": "النماذج المثبّتة",
   "selfcheck_warn": "مراجعة تلقائية: {why}",
   "loop_stop": "تم تنفيذ هذا الأمر بالفعل:",
-  "chitchat_fallback": "أهلاً بك! كيف أساعدك؟"
+  "chitchat_fallback": "أهلاً بك! كيف أساعدك؟",
+  "fast_badge": "⚡ فوري"
 }

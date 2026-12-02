@@ -206,6 +206,22 @@ def ollama_ps(base_url="http://127.0.0.1:11434/v1", timeout=1.5) -> list:
              "expires_at": m.get("expires_at") or ""} for m in data.get("models") or []]
 
 
+def ollama_warm(base_url, model, keep_alive="2m", num_ctx=2048, timeout=120):
+    """Load the model into RAM now (empty prompt, no generation) with the same num_ctx the chat will use,
+    so the first real request pays no load time and Ollama does not reload for a changed context."""
+    root = base_url.rstrip("/")
+    root = root[:-3] if root.endswith("/v1") else root
+    ka = keep_alive
+    try:
+        ka = int(keep_alive)
+    except (TypeError, ValueError):
+        pass
+    req = urllib.request.Request(root + "/api/generate", method="POST", headers={"Content-Type": "application/json"},
+                                 data=json.dumps({"model": model, "prompt": "", "keep_alive": ka, "options": {"num_ctx": int(num_ctx)}}).encode())
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.status == 200
+
+
 def ollama_unload(base_url, model, timeout=10):
     """Free the model's RAM now: Ollama's native API unloads a model when keep_alive is 0."""
     root = base_url.rstrip("/")

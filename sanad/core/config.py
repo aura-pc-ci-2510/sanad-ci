@@ -17,7 +17,8 @@ DEFAULT = {
     "gen": {"temperature": 0.3, "max_tokens": 0},                       # all providers (0 = provider default)
     "ollama_opts": {"keep_alive": "2m", "num_ctx": 2048, "temperature": 0.2, "max_tokens": 700, "timeout": 300},
     "booster": {"route": True, "fewshot": True, "memory": True, "prefix": True, "auto_ctx": True,
-                "repair": True, "plan": True, "cache": True, "selfcheck": False, "k": 5, "max_ctx": 4096},
+                "repair": True, "plan": True, "cache": True, "selfcheck": False, "k": 5, "max_ctx": 4096,
+                "fast": True, "warm": True, "tpl": True, "stable": True},
     "ui": {"font": "normal", "compact": False, "theme": "dark"},
     "last_ok": "", "last_ok_ts": 0,
     "providers": {

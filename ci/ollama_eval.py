@@ -71,6 +71,12 @@ PROMPTS_PLAIN = [
     "ترجم إلى الإنجليزية: أنا أحب القهوة في الصباح",
     "كم يساوي 17 ضرب 6؟ أجب بالرقم فقط",
 ]
+PROMPTS_FAST = [
+    ("greet", "مرحبا"),
+    ("time", "كم الساعة الآن؟"),
+    ("calc", "احسب 84 * 12"),
+    ("addnote", "أضف ملاحظة: شراء الحليب والبيض"),
+]
 PROMPTS_TOOL = [
     ("note", "Save a note titled Groceries with the text: milk, eggs, bread"),
     ("file", "اكتب ملفا اسمه hello.txt فيه كلمة مرحبا"),
@@ -89,14 +95,23 @@ try:
     ON = {"route": True, "fewshot": True, "memory": True, "prefix": True, "auto_ctx": True, "repair": True, "plan": True, "cache": True}
     OFFB = {k: False for k in ON}
     for model in MODELS:
-        for phase in (["booster_on"] + (["booster_off"] if model in OFF else [])):
+        BASE = dict(ON, fast=True, warm=True, tpl=True)
+        PH = [("stable_on", dict(BASE, stable=True)), ("stable_off", dict(BASE, stable=False)),
+              ("stable_on_2", dict(BASE, stable=True)), ("stable_off_2", dict(BASE, stable=False)),
+              ("fast_tpl_off", dict(BASE, stable=True, fast=False, tpl=False))]
+        for phase, bcfg in PH:
             tag = (model + "_" + phase).replace(":", "-").replace(".", "_")
             call("/api/config", {"provider": "ollama", "providers": {"ollama": {"base_url": "http://127.0.0.1:11434/v1", "model": model}},
-                                 "booster": ON if phase == "booster_on" else OFFB})
+                                 "booster": bcfg})
             ename = "m_" + tag
             call("/api/env/create", {"name": ename})
             call("/api/env/settings", {"name": ename, "settings": {"policy": {"write": "allow", "exec": "allow"}}})
             R = {"plain": [], "tools": []}
+            R["fast"] = []
+            for kind, p in PROMPTS_FAST:
+                try: r = chat(ename, p, srv.pid)
+                except Exception as ex: r = {"prompt": p, "error": str(ex)[:200]}
+                r["kind"] = kind; R["fast"].append(r)
             for p in PROMPTS_PLAIN:
                 try: R["plain"].append(chat(ename, p, srv.pid))
                 except Exception as ex: R["plain"].append({"prompt": p, "error": str(ex)[:200]})

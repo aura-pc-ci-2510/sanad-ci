@@ -200,7 +200,7 @@ class H(BaseHTTPRequestHandler):
                 events = []
                 a = Agent(body.get("env", "default"), body.get("lang"))
                 ans = a.ask(body["text"], asker=make_asker(), on_event=lambda k, d: events.append({"kind": k, **d}))
-                return self._send(200, {"answer": ans, "events": events, "ram_mb": sysinfo.rss_mb()})
+                return self._send(200, {"answer": ans, "events": events, "ram_mb": sysinfo.rss_mb(), "fast": getattr(a, "last_fast", None)})
             if path == "/api/chat/stream":
                 self.send_response(200)
                 self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
@@ -216,7 +216,7 @@ class H(BaseHTTPRequestHandler):
                 a = Agent(body.get("env", "default"), body.get("lang"))
                 try:
                     ans = a.ask(body["text"], asker=make_asker(), on_event=out, on_token=True)
-                    out("done", {"answer": ans, "ram_mb": sysinfo.rss_mb()})
+                    out("done", {"answer": ans, "ram_mb": sysinfo.rss_mb(), "fast": getattr(a, "last_fast", None)})
                 except _Gone:
                     pass
                 return
@@ -263,7 +263,7 @@ class H(BaseHTTPRequestHandler):
                                   ("ollama_opts", {"keep_alive": str, "num_ctx": int, "temperature": float, "max_tokens": int, "timeout": int}),
                                   ("ui", {"font": str, "compact": bool, "theme": str}),
                                   ("booster", {"route": bool, "fewshot": bool, "memory": bool, "prefix": bool, "auto_ctx": bool,
-                                               "repair": bool, "plan": bool, "cache": bool, "selfcheck": bool, "k": int, "max_ctx": int})):
+                                               "repair": bool, "plan": bool, "cache": bool, "selfcheck": bool, "fast": bool, "warm": bool, "tpl": bool, "stable": bool, "k": int, "max_ctx": int})):
                     for k, typ in keys.items():
                         if k in (body.get(grp) or {}):
                             try:
@@ -301,6 +301,8 @@ class H(BaseHTTPRequestHandler):
                 with e.db() as c:
                     c.execute(f"DELETE FROM {tbl}")
                 return self._send(200, {"ok": True})
+            if path == "/api/ollama/warm":
+                return self._send(200, {"ok": warm_ollama(True)})
             if path == "/api/ollama/unload":
                 cfg = config.load()
                 st = provider_mod.ollama_status(config.provider(cfg, "ollama")["base_url"], fresh=True)
@@ -395,6 +397,25 @@ def _openai_chat(self, body):
 H._openai_chat = _openai_chat
 
 
+def warm_ollama(force=False):
+    """Load the small model into RAM now (when Ollama is the first provider, or forced), so the first
+    real request has no load time. Returns True when the model answered the warm-up."""
+    try:
+        cfg = config.load()
+        if "ollama" not in cfg["providers"]:
+            return False
+        if not force and (not (cfg.get("booster") or {}).get("warm", True) or config.order(cfg)[:1] != ["ollama"]):
+            return False
+        pv = config.provider(cfg, "ollama")
+        st = provider_mod.ollama_status(pv["base_url"], fresh=True)
+        if st["state"] != "running":
+            return False
+        o = cfg.get("ollama_opts") or {}
+        return provider_mod.ollama_warm(pv["base_url"], pv.get("model") or st["pick"], o.get("keep_alive", "2m"), int(o.get("num_ctx") or 2048))
+    except Exception:
+        return False
+
+
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser()
@@ -406,6 +427,8 @@ def main(argv=None):
     envs.Env(config.load()["active_env"])
     if not a.no_scheduler:
         scheduler.start()
+    import threading
+    threading.Thread(target=warm_ollama, daemon=True).start()
     srv = Quiet(("127.0.0.1", a.port), H)
     print(f"Sanad {__version__} on http://127.0.0.1:{a.port}", flush=True)
     print(f"Pairing token file (for Aura): {paths.home() / 'token'}", flush=True)

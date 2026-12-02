@@ -21,6 +21,7 @@ srv = ThreadingHTTPServer(("127.0.0.1", 0), mock_llm.H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 cfg = config.load()
 cfg["provider"] = "custom"
+cfg["booster"] = {"fast": False, "tpl": False, "warm": False, "stable": False}   # these tests exercise the model path
 cfg["chain"] = [{"name": "custom", "enabled": True}]
 cfg["providers"]["custom"].update(base_url=f"http://127.0.0.1:{srv.server_address[1]}/v1", model="mock")
 config.save(cfg)
@@ -32,6 +33,9 @@ def ask(env, text, asker=None, lang="ar"):
 
 
 class T(unittest.TestCase):
+    def setUp(self):
+        c = config.load(); c["booster"].update(fast=False, tpl=False, warm=False, stable=False); config.save(c)
+
     def test_tools_count(self):
         self.assertGreaterEqual(len(registry.TOOLS), 25)
 

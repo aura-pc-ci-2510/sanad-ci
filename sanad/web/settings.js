@@ -12,7 +12,8 @@ const SL = {
     booster: "المعزّز (نموذج صغير أسرع وأذكى)", b_route: "اختيار الأدوات المناسبة فقط (3 إلى 6)", b_fewshot: "أمثلة عربية قصيرة لكل أداة",
     b_memory: "ذاكرة ذات صلة فقط", b_prefix: "بداية ثابتة للطلب (إعادة استعمال ذاكرة الخادم)", b_auto_ctx: "حجم سياق تلقائي",
     b_repair: "إصلاح صيغة الأداة وإعادة محاولة واحدة", b_plan: "تقسيم الطلبات المتعددة الخطوات", b_cache: "تخزين مؤقت للردود ونتائج الأدوات",
-    b_selfcheck: "مراجعة ذاتية بعد الإجراءات الخطرة", b_k: "عدد الأدوات المقترحة", b_max_ctx: "أقصى سياق",
+    b_selfcheck: "مراجعة ذاتية بعد الإجراءات الخطرة",
+    b_fast: "المسار السريع: ردود فورية للطلبات الشائعة بلا نموذج", b_warm: "تسخين النموذج عند التشغيل (يبقى في الذاكرة)", b_tpl: "جملة عربية جاهزة بعد الأداة (بلا نداء ثانٍ للنموذج)", b_stable: "بداية ثابتة: أدوات أساسية ثابتة والباقي يُضاف للطلب", warm_now: "سخّن النموذج الآن", warmed: "جاهز", b_k: "عدد الأدوات المقترحة", b_max_ctx: "أقصى سياق",
     booster_note: "يُطبَّق على Ollama فقط (التقسيم والتخزين المؤقت للجميع). المراجعة الذاتية تطلب نداءً إضافيًا.",
     tools: "الأدوات والأذونات", enabled: "مفعّلة", level: "المستوى", l_default: "حسب النوع", l_ask: "اسأل", l_allow: "اسمح", l_deny: "امنع",
     all_on: "تفعيل الكل", all_off: "إيقاف الكل", tools_count: "أداة", save: "حفظ", saved: "تم الحفظ",
@@ -37,7 +38,8 @@ const SL = {
     booster: "Booster (smaller model, faster and smarter)", b_route: "Route only the matching tools (3 to 6)", b_fewshot: "Short Arabic example per tool",
     b_memory: "Only related memory", b_prefix: "Stable prompt start (server prompt-cache reuse)", b_auto_ctx: "Automatic context size",
     b_repair: "Repair tool-call format and retry once", b_plan: "Split multi-step requests", b_cache: "Cache replies and tool results",
-    b_selfcheck: "Self-check after risky actions", b_k: "Tools suggested", b_max_ctx: "Max context",
+    b_selfcheck: "Self-check after risky actions",
+    b_fast: "Fast path: instant replies for common requests, no model", b_warm: "Warm the model at start (stays in RAM)", b_tpl: "Ready sentence after a tool (no second model call)", b_stable: "Stable prefix: fixed core tools, the rest added to the request", warm_now: "Warm the model now", warmed: "Ready", b_k: "Tools suggested", b_max_ctx: "Max context",
     booster_note: "Prompt changes apply to Ollama only (planning and caching apply to all). Self-check costs one extra call.",
     tools: "Tools and permissions", enabled: "Enabled", level: "Level", l_default: "By type", l_ask: "Ask", l_allow: "Allow", l_deny: "Deny",
     all_on: "Enable all", all_off: "Disable all", tools_count: "tools", save: "Save", saved: "Saved",
@@ -136,10 +138,13 @@ async function buildSettings() {
 
   // booster
   [d, b] = section("booster", sl("booster")); root.append(d);
-  ["route", "fewshot", "memory", "prefix", "auto_ctx", "repair", "plan", "cache", "selfcheck"].forEach((k) => b.append(check(sl("b_" + k), bo[k], (v) => (bo[k] = v), "booster")));
+  ["fast", "warm", "tpl", "stable", "route", "fewshot", "memory", "prefix", "auto_ctx", "repair", "plan", "cache", "selfcheck"].forEach((k) => b.append(check(sl("b_" + k), bo[k], (v) => (bo[k] = v), "booster")));
   b.append(field(sl("b_k"), sel([3, 4, 5, 6].map((n) => [n, String(n)]), bo.k ?? 5, (v) => (bo.k = +v)), "tools"));
   b.append(field(sl("b_max_ctx"), sel([2048, 4096, 8192].map((n) => [n, String(n)]), bo.max_ctx ?? 4096, (v) => (bo.max_ctx = +v)), "context"));
   b.append(el("p", "muted", sl("booster_note")));
+  const wb = el("button", "ghost", sl("warm_now")), wm = el("span", "muted", "");
+  wb.onclick = async () => { wm.textContent = "…"; const r = await api("/api/ollama/warm", {}); wm.textContent = r.ok ? sl("warmed") : sl("free_fail"); };
+  const wr = el("div", "row"); wr.append(wb, wm); b.append(wr);
   b.append(saveBar(() => cfgSave({booster: bo})));
 
   // tools

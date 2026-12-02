@@ -17,7 +17,10 @@ import re
 import time
 
 DEFAULT = {"route": True, "fewshot": True, "memory": True, "prefix": True, "auto_ctx": True,
-           "repair": True, "plan": True, "cache": True, "selfcheck": False, "k": 5, "max_ctx": 4096}
+           "repair": True, "plan": True, "cache": True, "selfcheck": False, "k": 5, "max_ctx": 4096,
+           "fast": True, "warm": True, "tpl": True, "stable": True}
+
+CORE = ("calc", "fs_read", "fs_write", "note_add", "now", "remember")   # always in the prompt: fixed, so the prefix never changes
 
 # ---------- text helpers ----------
 _AR_DIAC = re.compile(r"[\u064B-\u065F\u0670\u0640]")

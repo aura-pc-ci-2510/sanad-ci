@@ -22,14 +22,12 @@ jobs:
           (ollama serve > ollama.log 2>&1 &)
           for i in $(seq 1 30); do curl -s http://127.0.0.1:11434/api/version && break; sleep 2; done
           ollama pull qwen2.5:1.5b
-          ollama pull llama3.2:1b
-      - name: Sanad v0.1.9 with Ollama
+      - name: Sanad v0.1.8 with Ollama
         shell: bash
         env:
           SHOTS: shots
-          MODELS: qwen2.5:1.5b,llama3.2:1b
-          OFF_MODELS: qwen2.5:1.5b
-          PYTHONIOENCODING: utf-8
+          MODELS: qwen2.5:1.5b
+                    PYTHONIOENCODING: utf-8
         run: python ci/ollama_eval.py
       - uses: actions/upload-artifact@v4
         if: always()

@@ -6,7 +6,7 @@ fallback ("TOOL: name {json}") for models that cannot do native tool calls.
 import json
 import re
 import time
-from . import booster, config, i18n, permissions, provider, registry, toolmeta
+from . import fast, booster, config, i18n, permissions, provider, registry, toolmeta
 from .envs import Env
 
 FALLBACK = re.compile(r"TOOL:\s*([a-z_0-9]+)\s*(\{.*\})?", re.S)
@@ -22,8 +22,8 @@ FALLBACK_NOTE = ("If you cannot call tools natively, write one line: TOOL: name 
 
 LITE_TOOLS = ("calc", "now", "fs_list", "fs_read", "fs_write", "note_add", "note_list", "remember", "recall", "web_search")
 LITE_SYSTEM = {
-    "ar": "أنت «سند». أجب بالعربية في جملة أو جملتين. استعمل أداة واحدة فقط عند الحاجة، ثم أجب من نتيجتها.",
-    "en": "You are Sanad. Answer in one or two short sentences. Use one tool only when needed, then answer from its result.",
+    "ar": "أنت «سند». أجب بلغة المستخدم (بالعربية إذا كتب بالعربية) في جملة أو جملتين. استعمل أداة واحدة فقط عند الحاجة، ثم أجب من نتيجتها.",
+    "en": "You are Sanad. Always reply in the user's language, in one or two short sentences. Use one tool only when needed, then answer from its result.",
 }
 
 
@@ -104,7 +104,11 @@ class Agent:
                 bo = {**booster.DEFAULT, **(self.cfg.get("booster") or {})}
                 if bo["auto_ctx"]:
                     ctx = booster.auto_ctx(msgs_c, specs_c, prov["max_tokens"], int(bo["max_ctx"]))
-                prov["extra_body"] = {"keep_alive": o.get("keep_alive", "2m"), "options": {"num_ctx": ctx}}
+                if bo.get("warm"):      # same context as the warm-up, so Ollama never reloads the model
+                    ctx = max(ctx, int(o.get("num_ctx") or 2048))
+                ka = o.get("keep_alive", "2m")
+                ka = int(ka) if str(ka).lstrip("-").isdigit() else ka
+                prov["extra_body"] = {"keep_alive": ka, "options": {"num_ctx": ctx}}
                 self.last_ctx = ctx
             try:
                 try:
@@ -147,17 +151,48 @@ class Agent:
             sticky = [n for n in getattr(self, "_used", []) if any(s["function"]["name"] == n for s in specs)]
             specs_c = booster.route(getattr(self, "_cur_text", ""), specs, toolmeta.info, bo["k"], sticky)
         names = [s["function"]["name"] for s in specs_c]
-        sysmsg = base
-        if bo["fewshot"]:
-            sysmsg += booster.fewshot(names)
-        if bo["memory"]:
-            sysmsg += self._related_memory(getattr(self, "_cur_text", ""))
+        text = getattr(self, "_cur_text", "")
+        addendum = ""
+        if bo.get("stable") and bo["route"] and not getattr(self, "_chitchat", False):
+            # Stable prefix: system text and tool list are the same for every request, so the server's
+            # prompt cache is reused. Per-request tools, examples and memory go into the user turn.
+            core = [s for s in specs if s["function"]["name"] in booster.CORE and (not enabled or s["function"]["name"] in enabled)]
+            core.sort(key=lambda x: x["function"]["name"])
+            core_names = [s["function"]["name"] for s in core]
+            extra = [s for s in specs_c if s["function"]["name"] not in core_names]
+            sysmsg = base + (booster.fewshot(core_names) if bo["fewshot"] else "")
+            lines = []
+            for s in extra:
+                f = s["function"]
+                props = ",".join((f.get("parameters") or {}).get("properties", {}).keys())
+                desc = re.split(r"[.\n]", f["description"])[0][:70]
+                lines.append(f"- {f['name']}({props}): {desc}")
+            if lines:
+                addendum = "\n[Extra tools, call as TOOL: name {json}]\n" + "\n".join(lines)
+                if bo["fewshot"]:
+                    addendum += booster.fewshot([s["function"]["name"] for s in extra])
+            if bo["memory"]:
+                addendum += self._related_memory(text)
+            specs_c = core
+        else:
+            sysmsg = base
+            if bo["fewshot"]:
+                sysmsg += booster.fewshot(names)
+            if bo["memory"]:
+                sysmsg += self._related_memory(text)
         if not bo["prefix"]:
             sysmsg += f"\nTime: {time.strftime('%Y-%m-%d %H:%M')}."
         if getattr(self, "_chitchat", False):
             specs_c = []
             sysmsg = base
-        m2, s2 = booster.cap_prompt(lite_msgs(msgs, sysmsg), specs_c, PROMPT_CAP)
+        lm = lite_msgs(msgs, sysmsg)
+        if addendum:
+            for i in range(len(lm) - 1, 0, -1):
+                if lm[i]["role"] == "user" and not str(lm[i].get("content", "")).startswith("RESULT of "):
+                    lm[i] = dict(lm[i], content=str(lm[i]["content"]) + addendum)
+                    break
+        m2, s2 = booster.cap_prompt(lm, specs_c, PROMPT_CAP)
+        self.last_prefix = json.dumps([m2[0], s2], sort_keys=True, ensure_ascii=False)
         self.last_prompt_tokens = booster.est_tokens(m2, s2)
         return m2, s2
 
@@ -274,6 +309,7 @@ class Agent:
                 msgs.append({"role": "assistant", "content": content})
             else:
                 msgs.append({"role": "assistant", "content": content, "tool_calls": calls})
+            ran_ok = False
             for c in calls:
                 name = c["function"]["name"]
                 try:
@@ -294,6 +330,7 @@ class Agent:
                     out = i18n.t(self.lang, "denied")
                 else:
                     cached = booster.tool_cache_get(name, args) if bo["cache"] else None
+                    ran_ok = True
                     out = cached if cached is not None else registry.run(name, ctx, args)
                     if cached is None and bo["cache"] and not out.startswith("error"):
                         booster.tool_cache_put(name, args, out)
@@ -312,6 +349,11 @@ class Agent:
                     msgs.append({"role": "tool", "tool_call_id": c.get("id", ""), "content": out})
             if stop:
                 break
+            if bo.get("tpl") and len(calls) == 1 and ran_ok:
+                sent = fast.tool_sentence(name, args, out, text)
+                if sent:      # final sentence from a per-tool template: no second model call
+                    answer = sent
+                    break
         else:
             # step limit: never a bare error. Give the last result, or the last model text.
             tail = last_out or content
@@ -347,8 +389,15 @@ class Agent:
         st = self.env.settings()
         bo = {**booster.DEFAULT, **(self.cfg.get("booster") or {})}
         key = booster.ans_key(self.env.name, text, st.get("model") or self.cfg.get("last_ok", ""), self._facts_sig() + self.lang)
+        self.last_fast = None
         if save:
             self.env.add_message("user", text)
+        if bo.get("fast"):
+            r = fast.try_fast(self, text, asker, emit, st)
+            if r:
+                if save:
+                    self.env.add_message("assistant", r[0])
+                return r[0]
         if bo["cache"]:
             hit = booster.ans_cache_get(key)
             if hit:
