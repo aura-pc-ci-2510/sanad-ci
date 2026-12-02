@@ -4,7 +4,7 @@ from pathlib import Path
 import psutil
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = Path(os.environ.get("SHOTS", ROOT / "shots")); OUT.mkdir(parents=True, exist_ok=True)
+OUT = Path(os.environ.get("SHOTS", ROOT / "shots")).resolve(); OUT.mkdir(parents=True, exist_ok=True)
 H = tempfile.mkdtemp(); PORT = 8791
 MODELS = os.environ.get("MODELS", "llama3.2:1b").split(",")
 OS = platform.system().lower()
@@ -16,20 +16,25 @@ def call(path, body=None, timeout=600):
     return urllib.request.urlopen(req, timeout=timeout).read()
 
 def rss(pid=None, name=None):
-    tot = 0
-    for p in psutil.process_iter(["pid", "name", "memory_info"]):
+    seen = {}
+    for p in psutil.process_iter(["pid", "name"]):
         try:
             if (pid and p.info["pid"] == pid) or (name and name in (p.info["name"] or "").lower()):
-                tot += p.info["memory_info"].rss
+                for q in [p] + p.children(recursive=True):
+                    seen[q.pid] = q
         except Exception:
             pass
+    tot = 0
+    for q in seen.values():
+        try: tot += q.memory_info().rss
+        except Exception: pass
     return round(tot / 1048576, 1)
 
 def chat(envname, text, pid):
     req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/chat/stream", data=json.dumps({"env": envname, "text": text, "lang": "ar"}).encode(),
                                  headers={"X-Sanad": "1", "Content-Type": "application/json"})
     t0 = time.perf_counter(); ttft = None; ev = []; ans = ""; peak_o = 0; peak_s = 0
-    with urllib.request.urlopen(req, timeout=900) as r:
+    with urllib.request.urlopen(req, timeout=240) as r:
         for line in r:
             if not line.strip():
                 continue
@@ -61,10 +66,8 @@ def shot(name, envname):
 FILL = "The garden had many flowers and the weather was mild, so people walked slowly along the paths and talked about small things. " * 260
 PROMPTS_PLAIN = [
     "hello",
-    "hello",
     "مرحبا، عرّفني بنفسك في جملة واحدة",
     "ما هي عاصمة مصر؟",
-    "اكتب جملتين عن أهمية القراءة",
     "ترجم إلى الإنجليزية: أنا أحب القهوة في الصباح",
     "كم يساوي 17 ضرب 6؟ أجب بالرقم فقط",
 ]
@@ -82,36 +85,36 @@ try:
     for _ in range(200):
         try: call("/api/health", timeout=3); break
         except Exception: time.sleep(0.1)
+    OFF = os.environ.get("OFF_MODELS", "").split(",")
+    ON = {"route": True, "fewshot": True, "memory": True, "prefix": True, "auto_ctx": True, "repair": True, "plan": True, "cache": True}
+    OFFB = {k: False for k in ON}
     for model in MODELS:
-        tag = model.replace(":", "-").replace(".", "_")
-        call("/api/config", {"provider": "ollama", "providers": {"ollama": {"base_url": "http://127.0.0.1:11434/v1", "model": model}}})
-        ename = "m_" + tag
-        call("/api/env/create", {"name": ename})
-        call("/api/env/settings", {"name": ename, "settings": {"policy": {"write": "allow", "exec": "allow"}}})
-        R = {"plain": [], "tools": [], "context": None}
-        for p in PROMPTS_PLAIN:
-            try: R["plain"].append(chat(ename, p, srv.pid))
-            except Exception as ex: R["plain"].append({"prompt": p, "error": str(ex)[:200]})
-        for kind, p in PROMPTS_TOOL:
-            try: r = chat(ename, p, srv.pid)
-            except Exception as ex: r = {"prompt": p, "error": str(ex)[:200]}
-            r["kind"] = kind; R["tools"].append(r)
-        st = json.loads(call("/api/env?env=" + ename)) if False else None
-        try:
-            req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/env?env={ename}", headers={"X-Sanad": "1"})
-            R["env_after"] = json.loads(urllib.request.urlopen(req, timeout=30).read())
-            R["env_after"].pop("settings", None)
-        except Exception as ex:
-            R["env_after"] = str(ex)[:200]
-        # context: secret at the start, ~3.5k words of filler, question at the end
-        ctx_env = ename + "_ctx"; call("/api/env/create", {"name": ctx_env})
-        try:
-            R["context"] = chat(ctx_env, "The secret code word is PINEAPPLE-42. Remember it.\n" + FILL + "\nWhat was the secret code word? Answer with the word only.", srv.pid)
-            R["context"]["approx_words"] = len(FILL.split())
-        except Exception as ex:
-            R["context"] = {"error": str(ex)[:200]}
-        shot("ollama-" + OS + "-" + tag, ename)
-        results["models"][model] = R
+        for phase in (["booster_on"] + (["booster_off"] if model in OFF else [])):
+            tag = (model + "_" + phase).replace(":", "-").replace(".", "_")
+            call("/api/config", {"provider": "ollama", "providers": {"ollama": {"base_url": "http://127.0.0.1:11434/v1", "model": model}},
+                                 "booster": ON if phase == "booster_on" else OFFB})
+            ename = "m_" + tag
+            call("/api/env/create", {"name": ename})
+            call("/api/env/settings", {"name": ename, "settings": {"policy": {"write": "allow", "exec": "allow"}}})
+            R = {"plain": [], "tools": []}
+            for p in PROMPTS_PLAIN:
+                try: R["plain"].append(chat(ename, p, srv.pid))
+                except Exception as ex: R["plain"].append({"prompt": p, "error": str(ex)[:200]})
+            for kind, p in PROMPTS_TOOL:
+                try: r = chat(ename, p, srv.pid)
+                except Exception as ex: r = {"prompt": p, "error": str(ex)[:200]}
+                r["kind"] = kind; R["tools"].append(r)
+            try:
+                req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/env?env={ename}", headers={"X-Sanad": "1"})
+                e = json.loads(urllib.request.urlopen(req, timeout=30).read()); e.pop("settings", None)
+                R["env_after"] = e
+                R["junk"] = {"notes": len(e.get("notes", [])), "files": e.get("files"), "memory": len(e.get("memory", []))}
+            except Exception as ex:
+                R["env_after"] = str(ex)[:200]
+            R["ollama_tree_mb_now"] = rss(name="ollama")
+            shot("ollama-" + OS + "-" + tag, ename)
+            results["models"][model + " | " + phase] = R
+            (OUT / f"ollama-{OS}.json").write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
     results["ollama_idle_after_mb"] = rss(name="ollama"); results["sanad_after_mb"] = rss(pid=srv.pid)
 finally:
     srv.terminate()
