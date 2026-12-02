@@ -136,6 +136,10 @@ class H(BaseHTTPRequestHandler):
             return self._send(401, {"error": "token required"})
         if u.path.startswith("/api/") and not self._auth():
             return self._send(401, {"error": "token required"})
+        if u.path == "/api/ollama":
+            cfg = config.load()
+            st = provider_mod.ollama_status(config.provider(cfg, "ollama").get("base_url") or "http://127.0.0.1:11434/v1", fresh=True)
+            return self._send(200, {**st, "model": cfg["providers"]["ollama"].get("model", "")})
         if u.path == "/v1/models":
             ids = ["sanad"] + ["sanad:" + n for n in envs.list_envs()]
             return self._send(200, {"object": "list", "data": [{"id": i, "object": "model", "owned_by": "sanad"} for i in ids]})
@@ -270,6 +274,11 @@ class H(BaseHTTPRequestHandler):
                 if n not in cfg["providers"]:
                     return self._send(404, {"error": "unknown provider"})
                 p = config.provider(cfg, n)
+                if n == "ollama":
+                    stt = provider_mod.ollama_status(body.get("base_url") or p["base_url"], fresh=True)
+                    if stt["state"] != "running":
+                        return self._send(200, {"ok": False, "error": "ollama_" + ("not_running" if stt["state"] == "not_running" else "no_model"), "status": -1, "pull": stt["pull"]})
+                    p["model"] = body.get("model") or p.get("model") or stt["pick"]
                 for k in ("base_url", "model"):
                     if body.get(k):
                         p[k] = body[k]

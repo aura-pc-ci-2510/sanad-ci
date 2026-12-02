@@ -20,6 +20,34 @@ FALLBACK_NOTE = ("If you cannot call tools natively, write one line: TOOL: name 
                  "and wait for the result. Available tools: ")
 
 
+LITE_TOOLS = ("calc", "now", "fs_list", "fs_read", "fs_write", "note_add", "note_list", "remember", "recall", "web_search")
+LITE_SYSTEM = {
+    "ar": "أنت «سند». أجب بالعربية في جملة أو جملتين. استعمل أداة واحدة فقط عند الحاجة، ثم أجب من نتيجتها.",
+    "en": "You are Sanad. Answer in one or two short sentences. Use one tool only when needed, then answer from its result.",
+}
+
+
+def lite_specs(specs, enabled):
+    """Small local models: few tools with one-line descriptions (a user-chosen tool list wins)."""
+    keep = [s for s in specs if enabled or s["function"]["name"] in LITE_TOOLS]
+    out = []
+    for s in keep:
+        f = dict(s["function"]); f["description"] = re.split(r"[.\n]", f["description"])[0][:90]
+        out.append({"type": "function", "function": f})
+    return out
+
+
+def lite_msgs(msgs, system):
+    """Short context: tiny system prompt, last 4 history messages, then the current turn as is."""
+    rest = msgs[1:]
+    lu = max((i for i, m in enumerate(rest) if m["role"] == "user" and not str(m.get("content", "")).startswith("RESULT of ")), default=0)
+    head = [m for m in rest[:lu] if m["role"] in ("user", "assistant") and not m.get("tool_calls")][-4:]
+    while head and head[0]["role"] != "user":
+        head = head[1:]
+    tail = [dict(m, content=str(m.get("content", ""))[:1500]) if m["role"] == "tool" else m for m in rest[lu:]]
+    return [{"role": "system", "content": system}] + head + tail
+
+
 class Agent:
     def __init__(self, env_name: str, lang: str | None = None):
         self.cfg = config.load()
@@ -51,11 +79,24 @@ class Agent:
             prov = config.provider(self.cfg, name)
             if st.get("model") and name == home:
                 prov["model"] = st["model"]
+            msgs_c, specs_c = msgs, specs
+            if name == "ollama":
+                stt = provider.ollama_status(prov["base_url"])
+                if stt["state"] != "running":
+                    err = provider.ProviderError(i18n.t(self.lang, "ollama_" + ("not_running" if stt["state"] == "not_running" else "no_model"), cmd=stt["pull"]), 0 if stt["state"] == "not_running" else 404)
+                    err.prov = prov; last = err
+                    if i + 1 < len(names):
+                        continue
+                    raise err
+                prov["model"] = prov.get("model") or stt["pick"]
+                prov["max_tokens"], prov["timeout"] = 700, 300
+                msgs_c = lite_msgs(msgs, getattr(self, "_lite_system", LITE_SYSTEM["en"]))
+                specs_c = lite_specs(specs, getattr(self, "_enabled", None))
             try:
                 try:
-                    m = provider.chat(prov, msgs, specs, on_token=tok, retries=True if i == len(names) - 1 else 1)
+                    m = provider.chat(prov, msgs_c, specs_c, on_token=tok, retries=True if i == len(names) - 1 else 1)
                 except provider.ProviderError as e:
-                    m = self._recover_model(prov, e, st, msgs, specs, tok, emit)
+                    m = self._recover_model(prov, e, st, msgs_c, specs_c, tok, emit)
                     if m is None:
                         raise
             except provider.ProviderError as e:
@@ -96,7 +137,10 @@ class Agent:
             return None
         prov["_retried"] = True
         try:
-            new = provider.pick_flash(provider.list_models(prov))
+            if prov.get("name") == "ollama":
+                new = provider.ollama_status(prov["base_url"], fresh=True)["pick"]
+            else:
+                new = provider.pick_flash(provider.list_models(prov))
         except Exception:
             return None
         if not new or new == prov["model"]:
@@ -129,6 +173,8 @@ class Agent:
         st = self.env.settings()
         prov = self._provider(st)
         enabled = st.get("enabled_tools") or None
+        self._enabled = enabled
+        self._lite_system = LITE_SYSTEM.get(self.lang, LITE_SYSTEM["en"]) + ((" " + st["system_prompt"]) if st.get("system_prompt") else "")
         specs = registry.specs(enabled)
         names = ", ".join(s["function"]["name"] for s in specs)
         msgs = [{"role": "system", "content": self.system_prompt(st) + "\n" + FALLBACK_NOTE + names}]

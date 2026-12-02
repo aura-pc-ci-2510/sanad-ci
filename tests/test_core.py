@@ -217,6 +217,80 @@ class T(unittest.TestCase):
             c["providers"]["custom"]["base_url"] = base
             config.save(c)
 
+    def _ollama(self, models):
+        seen = []
+        names = [m["name"] for m in models]
+
+        class O(mock_llm.H):
+            def do_GET(self):
+                if self.path.startswith("/api/tags"):
+                    out = json.dumps({"models": models}).encode()
+                    self.send_response(200); self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
+                else:
+                    super().do_GET()
+
+            def do_POST(self):
+                n = int(self.headers["Content-Length"]); raw = self.rfile.read(n)
+                b = json.loads(raw); seen.append(b)
+                if b.get("model") not in names:
+                    out = json.dumps({"error": {"message": f"model '{b.get('model')}' not found, try pulling it first"}}).encode()
+                    self.send_response(404); self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out); return
+                import io
+                self.rfile = io.BytesIO(raw); self.headers.replace_header("Content-Length", str(len(raw)))
+                super().do_POST()
+        sv = ThreadingHTTPServer(("127.0.0.1", 0), O)
+        threading.Thread(target=sv.serve_forever, daemon=True).start()
+        return sv, seen
+
+    def test_ollama_ready(self):
+        from sanad.core import provider
+        M = [{"name": "qwen2.5:3b", "size": 1900 << 20}, {"name": "nomic-embed-text", "size": 270 << 20}, {"name": "llama3.2:1b", "size": 1300 << 20}]
+        sv, seen = self._ollama(M)
+        url = f"http://127.0.0.1:{sv.server_address[1]}/v1"
+        st = provider.ollama_status(url, fresh=True)
+        self.assertEqual((st["state"], st["pick"]), ("running", "llama3.2:1b"))      # smallest chat model, embed skipped
+        self.assertEqual([m["name"] for m in st["models"]], ["llama3.2:1b", "qwen2.5:3b"])
+        sv2, _ = self._ollama([])
+        self.assertEqual(provider.ollama_status(f"http://127.0.0.1:{sv2.server_address[1]}/v1", fresh=True)["state"], "no_model")
+        self.assertEqual(provider.ollama_status("http://127.0.0.1:9/v1", fresh=True)["state"], "not_running")
+        c = config.load(); mock_url = c["providers"]["custom"]["base_url"]
+        c["providers"]["ollama"].update(base_url=url, model="")
+        config.save(c)
+        try:
+            # no cloud key: ollama first; with a cloud key: that one first
+            self._chain(("gemini", True), ("custom", True), ("ollama", True))
+            self.assertEqual(config.order(config.load())[0], "ollama")
+            c = config.load(); c["providers"]["gemini"]["api_key"] = "k"; config.save(c)
+            self.assertEqual(config.order(config.load())[0], "gemini")
+            c = config.load(); c["providers"]["gemini"]["api_key"] = ""; config.save(c)
+            # empty model field -> smallest model; small-model mode: few tools, short prompt, native tool call works
+            self._chain(("ollama", True))
+            r = ask("oll1", "do-math")
+            self.assertIn("84", r)
+            b = seen[0]
+            self.assertEqual(b["model"], "llama3.2:1b")
+            self.assertLessEqual(len(b["tools"]), 10); self.assertLess(len(json.dumps(b["messages"])), 1200)
+            self.assertEqual(b.get("max_tokens"), 700)
+            # stale saved model (not installed) -> recovers to the smallest installed one
+            c = config.load(); c["providers"]["ollama"]["model"] = "qwen3:8b"; config.save(c)
+            self.assertIn("نموذج تجريبي", ask("oll2", "hello"))
+            # no model yet -> clear message with the exact pull command
+            c = config.load(); c["providers"]["ollama"].update(base_url=f"http://127.0.0.1:{sv2.server_address[1]}/v1", model=""); config.save(c)
+            provider.ollama_status(c["providers"]["ollama"]["base_url"], fresh=True)
+            self.assertIn("ollama pull llama3.2:1b", ask("oll3", "hello"))
+            # not running + another provider -> skipped silently, no note
+            c = config.load(); c["providers"]["ollama"]["base_url"] = "http://127.0.0.1:9/v1"; c["providers"]["custom"]["base_url"] = mock_url; config.save(c)
+            provider.ollama_status("http://127.0.0.1:9/v1", fresh=True)
+            self._chain(("ollama", True), ("custom", True))
+            res = ask("oll4", "hello")
+            self.assertEqual(res, "مرحبا! أنا نموذج تجريبي.")
+            # only ollama and it is down -> clear Arabic status
+            self._chain(("ollama", True))
+            self.assertIn("Ollama", ask("oll5", "hello"))
+        finally:
+            c = config.load(); c["providers"]["ollama"].update(base_url="http://127.0.0.1:11434/v1", model="")
+            c["chain"] = [{"name": "custom", "enabled": True}]; config.save(c)
+
     def test_client_gone_is_quiet(self):
         import socket, threading
         from sanad import server

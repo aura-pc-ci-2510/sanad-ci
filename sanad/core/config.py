@@ -16,7 +16,7 @@ DEFAULT = {
     ],
     "last_ok": "", "last_ok_ts": 0,
     "providers": {
-        "ollama": {"base_url": "http://localhost:11434/v1", "model": "qwen2.5:3b", "api_key": "", "api_key_env": ""},
+        "ollama": {"base_url": "http://127.0.0.1:11434/v1", "model": "", "api_key": "", "api_key_env": ""},
         "gemini": {"base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
                    "model": "gemini-flash-latest", "api_key": "", "api_key_env": "GEMINI_API_KEY"},
         "groq": {"base_url": "https://api.groq.com/openai/v1", "model": "llama-3.3-70b-versatile",
@@ -72,7 +72,7 @@ def _migrate(cfg, user_chain, user_prov):
 
 def usable(cfg: dict, name: str) -> bool:
     p = provider(cfg, name)
-    if not p.get("base_url") or not p.get("model"):
+    if not p.get("base_url") or (not p.get("model") and name not in KEYLESS):   # ollama: empty model = auto
         return False
     return bool(p["api_key"]) or name in KEYLESS or "localhost" in p["base_url"] or "127.0.0.1" in p["base_url"]
 
@@ -83,6 +83,9 @@ def order(cfg: dict, pinned: str = "", now: float | None = None) -> list:
     import time
     now = time.time() if now is None else now
     names = [c["name"] for c in cfg["chain"] if c.get("enabled", True) and usable(cfg, c["name"])]
+    cloud_key = any(provider(cfg, n)["api_key"] for n in names if n not in KEYLESS)
+    if not cloud_key and "ollama" in names:   # no cloud key set: the local model goes first
+        names = ["ollama"] + [n for n in names if n != "ollama"]
     if pinned and pinned in cfg["providers"] and usable(cfg, pinned):
         return [pinned] + [n for n in names if n != pinned]
     lo = cfg.get("last_ok")

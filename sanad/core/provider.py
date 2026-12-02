@@ -13,6 +13,7 @@ class ProviderError(Exception):
 
 BACKOFF = [0.6, 1.5, 3.5]   # seconds between retries on 429/503
 RETRY_CODES = (429, 503)
+PULL_CMD = "ollama pull llama3.2:1b"
 
 
 def is_busy(e: "ProviderError") -> bool:
@@ -35,6 +36,8 @@ def _chat_once(p: dict, messages, tools=None, timeout=120, on_token=None):
     if not p.get("base_url") or not p.get("model"):
         raise ProviderError("provider is not configured (base_url / model)")
     body = {"model": p["model"], "messages": messages, "temperature": 0.3}
+    if p.get("max_tokens"):
+        body["max_tokens"] = p["max_tokens"]
     if tools:
         body["tools"] = tools
     if on_token:
@@ -45,7 +48,7 @@ def _chat_once(p: dict, messages, tools=None, timeout=120, on_token=None):
         headers={"Content-Type": "application/json",
                  **({"Authorization": "Bearer " + p["api_key"]} if p.get("api_key") else {})})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with urllib.request.urlopen(req, timeout=p.get("timeout") or timeout) as r:
             if on_token:
                 return _read_stream(r, on_token)
             data = json.loads(r.read())
@@ -146,3 +149,36 @@ def test(p: dict, timeout=15) -> dict:
             except Exception:
                 pass
         return out
+
+
+_NOT_CHAT = ("embed", "nomic", "bge-", "minilm", "rerank", "e5-")
+_OLLAMA_CACHE = {}
+
+
+def ollama_status(base_url="http://127.0.0.1:11434/v1", timeout=1.5, fresh=False) -> dict:
+    """Is Ollama running, and which chat models are installed? Uses its /api/tags endpoint.
+    state: running | no_model | not_running. pick = the smallest installed chat model."""
+    root = base_url.rstrip("/")
+    if root.endswith("/v1"):
+        root = root[:-3]
+    c = _OLLAMA_CACHE.get(root)
+    if c and not fresh and time.time() - c[0] < 15:
+        return c[1]
+    try:
+        with urllib.request.urlopen(root + "/api/tags", timeout=timeout) as r:
+            data = json.loads(r.read())
+    except Exception:
+        out = {"state": "not_running", "models": [], "pick": "", "pull": PULL_CMD}
+        _OLLAMA_CACHE[root] = (time.time(), out)
+        return out
+    ms = []
+    for m in data.get("models") or []:
+        n = m.get("name") or m.get("model") or ""
+        fam = ((m.get("details") or {}).get("family") or "").lower()
+        if not n or any(x in n.lower() for x in _NOT_CHAT) or "bert" in fam:
+            continue
+        ms.append({"name": n, "size_mb": int((m.get("size") or 0) / 1048576)})
+    ms.sort(key=lambda m: m["size_mb"] or 10**9)
+    out = {"state": "running" if ms else "no_model", "models": ms, "pick": ms[0]["name"] if ms else "", "pull": PULL_CMD}
+    _OLLAMA_CACHE[root] = (time.time(), out)
+    return out

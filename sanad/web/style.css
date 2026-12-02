@@ -75,3 +75,7 @@ html[dir=ltr] #drawer{transform:translateX(-100%);border-radius:0 24px 24px 0}
 .prow input[type=checkbox]{width:18px;height:18px;flex:none;display:inline-block;margin:0}
 .prow .mini{width:auto;flex:none}
 .prow .pact button{width:auto}
+.ostat{display:grid;gap:8px}
+.ostat select{width:100%;box-sizing:border-box;min-width:0}
+.ostat code{display:block;direction:ltr;text-align:left;background:#0b0e14;border:1px solid var(--line);border-radius:8px;padding:6px 10px;overflow-wrap:anywhere;font-size:13px}
+.ostatus.good{color:#2e9e5b}.ostatus.bad{color:#d4533b}

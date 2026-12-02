@@ -18,6 +18,7 @@ for _s in (sys.stdout, sys.stderr):
     except Exception:
         pass
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 OUT = Path(os.environ.get("SHOTS", ROOT / "shots"))
 OUT.mkdir(parents=True, exist_ok=True)
 HOME = tempfile.mkdtemp()
@@ -50,8 +51,37 @@ def chrome():
 
 
 def shot_mobile(name, hash_, w=390, h=780):
-    """Phone-sized window (390x780, a typical phone viewport), real viewport so media queries apply."""
-    shot(name, hash_, w=w, h=h)
+    """Real phone-width viewport through DevTools (Windows headless Chrome refuses narrow windows)."""
+    try:
+        from cdp import Phone
+        ph = Phone(chrome())
+        try:
+            ph.open(f"http://127.0.0.1:{PORT}/#{hash_}", w, h)
+            ph.shot(str(OUT / f"{name}.png"))
+        finally:
+            ph.close()
+        f = OUT / f"{name}.png"
+        step("screenshot " + name, f.exists() and f.stat().st_size > 5000, f.name)
+    except Exception as e:
+        step("screenshot " + name, False, repr(e))
+
+
+def overflow_check():
+    """Every tab must fit the screen: no horizontal overflow at 390 and 320 px."""
+    from cdp import Phone, MEASURE
+    ph = Phone(chrome())
+    try:
+        for w in (390, 320):
+            for lang in ("ar", "en"):
+                for tab in ("chat", "env", "tools", "settings", "guide"):
+                    ph.open(f"http://127.0.0.1:{PORT}/#lang={lang}&env=%D8%B9%D9%85%D9%84&tab={tab}", w, 780, wait=1.5)
+                    m = ph.js(MEASURE) or {}
+                    ok = bool(m) and m.get("w") == w and m["doc"] <= w and m["body"] <= w and not m["bad"]
+                    step(f"fits {w}px: {tab}-{lang}", ok, json.dumps(m))
+    except Exception as e:
+        step("overflow check", False, repr(e))
+    finally:
+        ph.close()
 
 
 def shot(name, hash_="", w=1200, h=800):
@@ -118,6 +148,9 @@ try:
     dom2 = subprocess.run([chrome(), "--headless=new", "--disable-gpu", "--no-sandbox", f"--user-data-dir={tempfile.mkdtemp()}", "--virtual-time-budget=8000",
                            "--dump-dom", f"http://127.0.0.1:{PORT}/#lang=ar&env=%D8%B9%D9%85%D9%84&tab=settings"], capture_output=True, timeout=90).stdout.decode("utf-8", "replace")
     step("settings shows provider chain (rows, password fields, test buttons)", dom2.count('class="prow') >= 4 and 'type="password"' in dom2 and "groq" in dom2 and dom2.count("mini wide") >= 4)
+    ol = api("/api/ollama")
+    step("ollama status endpoint", ol.get("state") in ("running", "no_model", "not_running") and "pull" in ol, ol.get("state", ""))
+    step("settings shows ollama card", 'class="ostat' in dom2 and "ollama" in dom2)
     shot("chat-ar", "env=عمل&tab=chat")
     shot("environments-ar", "env=عمل&tab=env", h=1000)
     shot("tools-ar", "env=عمل&tab=tools", h=1000)
@@ -126,6 +159,7 @@ try:
     shot("chat-en-ltr", "env=عمل&tab=chat&lang=en")
     shot_mobile("mobile-settings", "lang=ar&env=عمل&tab=settings")
     shot_mobile("mobile-ar", "lang=ar&env=عمل&tab=chat")
+    overflow_check()
     report["ram_mb"]["after_use"] = api("/api/state")["ram_mb"]
     # server process memory from the OS side too
     try:

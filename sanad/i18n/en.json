@@ -68,7 +68,7 @@
   "model_switched": "Model {old} is no longer available, using {new}",
   "provider_fallback": "(answered by {new} because {old} was unavailable)",
   "providers_title": "Providers (in order)",
-  "providers_hint": "If the first provider fails, Sanad moves to the next one automatically. A provider without a key is skipped silently. Keys are saved on this device only.",
+  "providers_hint": "If the first provider fails, Sanad moves to the next one automatically. A provider without a key is skipped silently. Keys are saved on this device only. With no cloud key set, Ollama is used first.",
   "test": "Test",
   "testing": "Testing...",
   "test_ok": "works ({ms} ms)",
@@ -81,5 +81,13 @@
   "remove_key": "Remove key",
   "details": "Advanced",
   "ready": "ready",
-  "skipped": "no key"
+  "skipped": "no key",
+  "ollama_not_running": "Ollama is not running. Open the Ollama app and try again.",
+  "ollama_no_model": "Ollama is running but has no model yet. Run this command: {cmd}",
+  "ollama_ok": "Ollama is running",
+  "ollama_auto": "auto (smallest)",
+  "copy": "Copy",
+  "copied": "Copied",
+  "refresh": "Refresh",
+  "installed": "Installed models"
 }

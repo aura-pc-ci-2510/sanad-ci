@@ -51,6 +51,34 @@ async function loadState() {
   });
 }
 
+async function ollamaBlock(box, c, modelInput) {
+  const el = (t, cl, x) => { const e = document.createElement(t); if (cl) e.className = cl; if (x != null) e.textContent = x; return e; };
+  const draw = async () => {
+    box.innerHTML = "";
+    let o; try { o = await api("/api/ollama"); } catch (e) { o = {state: "not_running", models: [], pull: ""}; }
+    const line = el("div", "ostatus " + (o.state === "running" ? "good" : "bad"));
+    line.textContent = o.state === "running" ? tr("ollama_ok") : tr("ollama_" + (o.state === "not_running" ? "not_running" : "no_model")).replace("{cmd}", "");
+    box.appendChild(line);
+    if (o.state === "no_model") {
+      const code = el("code", "", o.pull); code.dir = "ltr";
+      const cp = el("button", "mini", tr("copy"));
+      cp.onclick = async () => { try { await navigator.clipboard.writeText(o.pull); cp.textContent = tr("copied"); } catch (e) { const r = document.createRange(); r.selectNode(code); getSelection().removeAllRanges(); getSelection().addRange(r); } };
+      box.append(code, cp);
+    }
+    if (o.models.length) {
+      const sel = document.createElement("select"); sel.dir = "ltr";
+      sel.add(new Option(tr("ollama_auto") + " - " + o.pick, ""));
+      o.models.forEach((m) => sel.add(new Option(m.name + " (" + m.size_mb + " MB)", m.name)));
+      sel.value = (c.model != null ? c.model : o.model) || "";
+      if (sel.value !== ((c.model != null ? c.model : o.model) || "")) sel.value = "";
+      sel.onchange = () => { c.model = sel.value; modelInput.value = sel.value; };
+      box.appendChild(sel);
+    }
+    const rf = el("button", "mini", tr("refresh")); rf.onclick = draw; box.appendChild(rf);
+  };
+  draw();
+}
+
 let CH = [];
 function drawChain() {
   CH = S.config.chain.map((c) => ({name: c.name, enabled: c.enabled, key: "", clear: false}));
@@ -85,8 +113,16 @@ function renderChain() {
     const rm = el("button", "mini", tr("remove_key")); rm.hidden = !p.has_key;
     rm.onclick = () => { c.clear = true; c.key = ""; rm.hidden = true; key.placeholder = tr("key_ph"); };
     const det = el("details"); det.append(el("summary", "", tr("details")), el("label", "", tr("base_url")), burl, el("label", "", tr("model")), model);
-    row.append(top, key, el("div", "pact", ""), det);
-    row.children[2].append(test, rm, res);
+    if (c.name === "ollama") {
+      key.hidden = true;
+      const ob = el("div", "ostat");
+      row.append(top, ob, el("div", "pact", ""), det);
+      row.children[2].append(test, res);
+      ollamaBlock(ob, c, model);
+    } else {
+      row.append(top, key, el("div", "pact", ""), det);
+      row.children[2].append(test, rm, res);
+    }
     box.appendChild(row);
   });
 }
