@@ -1,0 +1,60 @@
+name: ollama-eval
+on: workflow_dispatch
+jobs:
+  eval:
+    strategy:
+      fail-fast: false
+      matrix: { os: [ubuntu-latest, windows-latest] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install psutil
+      - name: Install Ollama (Linux, official script)
+        if: runner.os == 'Linux'
+        run: curl -fsSL https://ollama.com/install.sh | sh
+      - name: Install Ollama (Windows, official release zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip -OutFile ollama.zip
+          Expand-Archive ollama.zip -DestinationPath "$env:RUNNER_TEMP\ollama"
+          "$env:RUNNER_TEMP\ollama" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Start Ollama and pull models
+        shell: bash
+        run: |
+          mkdir -p shots
+          (ollama serve > ollama.log 2>&1 &)
+          for i in $(seq 1 30); do curl -s http://127.0.0.1:11434/api/version && break; sleep 2; done
+          ollama --version | tee shots/ollama-version-${{ runner.os }}.txt
+          ollama pull llama3.2:1b
+          ollama pull qwen2.5:1.5b
+          ollama list | tee shots/ollama-list-${{ runner.os }}.txt
+      - name: Ollama runtime analysis
+        shell: bash
+        env: { SHOTS: shots, MODEL: "llama3.2:1b", PYTHONIOENCODING: utf-8 }
+        run: |
+          pkill -f "ollama serve" || taskkill //F //IM ollama.exe || true
+          sleep 2
+          python ci/ollama_runtime.py
+      - name: Restart Ollama on default port
+        shell: bash
+        run: |
+          (ollama serve > ollama.log 2>&1 &)
+          for i in $(seq 1 30); do curl -s http://127.0.0.1:11434/api/version && break; sleep 2; done
+      - name: Model analysis and sanad-mini comparison
+        shell: bash
+        env: { SHOTS: shots, PYTHONIOENCODING: utf-8 }
+        run: python ci/ollama_model.py
+      - name: Sanad with Ollama
+        shell: bash
+        env:
+          SHOTS: shots
+          MODELS: llama3.2:1b,sanad-mini
+          PYTHONIOENCODING: utf-8
+        run: python ci/ollama_eval.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: ollama-${{ runner.os }}, path: shots }
