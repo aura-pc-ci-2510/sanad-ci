@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sanad</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<aside id="side">
+  <h1 id="appname">سند</h1>
+  <p id="tagline" class="muted"></p>
+  <nav>
+    <button data-tab="chat" class="tab on"></button>
+    <button data-tab="env" class="tab"></button>
+    <button data-tab="tools" class="tab"></button>
+    <button data-tab="settings" class="tab"></button>
+    <button data-tab="guide" class="tab"></button>
+  </nav>
+  <div class="foot muted"><span data-i="ram"></span>: <b id="ram">-</b> MB</div>
+</aside>
+<main>
+  <section id="p-chat" class="panel on">
+    <div class="bar"><select id="envsel"></select><button id="clear" class="ghost" data-i="clear_chat"></button></div>
+    <div id="log"></div>
+    <div id="approvals"></div>
+    <form id="form"><textarea id="msg" rows="2"></textarea><button id="send" data-i="send"></button></form>
+  </section>
+  <section id="p-env" class="panel">
+    <h2 data-i="environments"></h2>
+    <div class="row"><input id="newname"><button id="mk" data-i="create"></button><button id="rm" class="ghost" data-i="delete"></button></div>
+    <label data-i="system_prompt"></label><textarea id="sysprompt" rows="3"></textarea>
+    <h3 data-i="permissions"></h3>
+    <div id="policy" class="grid"></div>
+    <button id="saveenv" data-i="save"></button> <span id="envmsg" class="muted"></span>
+    <div class="cols">
+      <div><h3 data-i="files"></h3><ul id="files"></ul></div>
+      <div><h3 data-i="notes"></h3><ul id="notes"></ul></div>
+      <div><h3 data-i="memory"></h3><ul id="mem"></ul></div>
+      <div><h3 data-i="schedules"></h3><ul id="sched"></ul></div>
+    </div>
+  </section>
+  <section id="p-tools" class="panel"><h2 data-i="tools"></h2><div id="toollist"></div></section>
+  <section id="p-settings" class="panel">
+    <h2 data-i="settings"></h2>
+    <label data-i="language"></label><select id="lang"></select>
+    <label data-i="provider"></label><select id="prov"></select>
+    <label data-i="base_url"></label><input id="burl" dir="ltr">
+    <label data-i="model"></label><input id="model" dir="ltr">
+    <label data-i="api_key"></label><input id="key" type="password" dir="ltr" autocomplete="off"> <span id="keyflag" class="muted"></span>
+    <p><button id="savecfg" data-i="save"></button> <span id="cfgmsg" class="muted"></span></p>
+  </section>
+  <section id="p-guide" class="panel"><h2 data-i="g_title"></h2><div id="guidebody"></div></section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,124 @@
+"""End-to-end check for CI (works on Windows and Linux): starts the mock model and Sanad,
+drives the HTTP API, takes browser screenshots and records memory use."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = Path(os.environ.get("SHOTS", ROOT / "shots"))
+OUT.mkdir(parents=True, exist_ok=True)
+HOME = tempfile.mkdtemp()
+PORT, MPORT = 8765, 8799
+env = {**os.environ, "SANAD_HOME": HOME, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": str(ROOT)}
+report = {"platform": sys.platform, "python": sys.version.split()[0], "steps": [], "ram_mb": {}}
+
+
+def api(path, body=None, timeout=60):
+    req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}",
+                                 data=None if body is None else json.dumps(body).encode(),
+                                 headers={"X-Sanad": "1", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read())
+
+
+def step(name, ok, note=""):
+    report["steps"].append({"step": name, "ok": bool(ok), "note": note})
+    print(("PASS " if ok else "FAIL ") + name, note, flush=True)
+
+
+def chrome():
+    for c in [os.environ.get("CHROME"), shutil.which("chrome"), shutil.which("google-chrome"),
+              r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+              r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+              r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"]:
+        if c and Path(c).exists():
+            return c
+    return shutil.which("msedge")
+
+
+def shot(name, hash_="", w=1200, h=800):
+    exe = chrome()
+    if not exe:
+        step("screenshot " + name, False, "no browser found")
+        return
+    f = OUT / f"{name}.png"
+    prof = tempfile.mkdtemp()
+    subprocess.run([exe, "--headless=new", "--disable-gpu", "--no-sandbox", f"--user-data-dir={prof}",
+                    f"--window-size={w},{h}", "--virtual-time-budget=6000", f"--screenshot={f}",
+                    f"http://127.0.0.1:{PORT}/#{hash_}"], capture_output=True, timeout=90)
+    step("screenshot " + name, f.exists() and f.stat().st_size > 5000, str(f.name))
+
+
+mock = subprocess.Popen([sys.executable, str(ROOT / "tests" / "mock_llm.py"), str(MPORT)], env=env)
+srv = subprocess.Popen([sys.executable, "-m", "sanad", "--port", str(PORT)], env=env, cwd=str(ROOT))
+try:
+    for _ in range(60):
+        try:
+            st = api("/api/state")
+            break
+        except Exception:
+            time.sleep(0.5)
+    else:
+        raise SystemExit("server did not start")
+    report["ram_mb"]["idle"] = st["ram_mb"]
+    step("server starts", True, f"{len(st['tools'])} tools, langs " + ",".join(l["code"] for l in st["languages"]))
+    api("/api/config", {"provider": "custom", "providers": {"custom": {"base_url": f"http://127.0.0.1:{MPORT}/v1", "model": "mock"}}})
+    api("/api/env/create", {"name": "عمل"})
+    api("/api/env/create", {"name": "personal"})
+    api("/api/env/settings", {"name": "عمل", "settings": {"policy": {"write": "allow"}}})
+    r = api("/api/chat", {"env": "عمل", "text": "write-file", "lang": "ar"})
+    step("chat + write tool (policy allow)", "hello.txt" in r["answer"], r["answer"])
+    r = api("/api/chat", {"env": "عمل", "text": "make-doc"})
+    step("Arabic Word document", (Path(HOME) / "envs" / "عمل" / "files" / "تقرير.docx").exists())
+    api("/api/chat", {"env": "عمل", "text": "save-note"})
+    api("/api/chat", {"env": "عمل", "text": "remember-me"})
+    r = api("/api/chat", {"env": "عمل", "text": "do-math"})
+    step("calc tool", "84" in r["answer"], r["answer"])
+    sreq = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/chat/stream", data=json.dumps({"env": "عمل", "text": "hello"}).encode(), headers={"X-Sanad": "1", "Content-Type": "application/json"})
+    evs = [json.loads(l) for l in urllib.request.urlopen(sreq, timeout=60).read().decode().splitlines() if l]
+    step("streaming tokens", sum(e["kind"] == "token" for e in evs) > 1 and evs[-1]["kind"] == "done", f"{len(evs)} events")
+    step("environment isolation", not (Path(HOME) / "envs" / "personal" / "files" / "hello.txt").exists())
+    # permission prompt through the real HTTP flow
+    res = {}
+    t = threading.Thread(target=lambda: res.update(api("/api/chat", {"env": "personal", "text": "run-shell"}, timeout=120)))
+    t.start()
+    pend = []
+    for _ in range(40):
+        pend = api("/api/pending")
+        if pend:
+            break
+        time.sleep(0.25)
+    step("shell asks permission", bool(pend) and pend[0]["tool"] == "shell_run")
+    if pend:
+        shot("approval", "env=personal&tab=chat")
+        api("/api/approve", {"id": pend[0]["id"], "answer": "once"})
+    t.join(60)
+    step("shell runs after approval", "shell-ok" in res.get("answer", ""), res.get("answer", ""))
+    shot("chat-ar", "env=عمل&tab=chat")
+    shot("environments-ar", "env=عمل&tab=env", h=1000)
+    shot("tools-ar", "env=عمل&tab=tools", h=1000)
+    shot("settings-ar", "env=عمل&tab=settings")
+    shot("guide-ar", "env=عمل&tab=guide")
+    shot("chat-en-ltr", "env=عمل&tab=chat&lang=en")
+    shot("mobile-ar", "lang=ar&env=عمل&tab=chat", w=420, h=800)
+    report["ram_mb"]["after_use"] = api("/api/state")["ram_mb"]
+    # server process memory from the OS side too
+    try:
+        if sys.platform.startswith("win"):
+            out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                  f"(Get-Process -Id {srv.pid}).WorkingSet64/1MB"], capture_output=True, text=True).stdout
+            report["ram_mb"]["os_view_server"] = round(float(out.strip()), 1)
+    except Exception as e:
+        report["ram_mb"]["os_view_error"] = str(e)
+finally:
+    srv.terminate(); mock.terminate()
+(OUT / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+print(json.dumps(report["ram_mb"]))
+sys.exit(0 if all(s["ok"] for s in report["steps"]) else 1)

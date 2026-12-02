@@ -1,0 +1,22 @@
+name: windows-test
+on: [workflow_dispatch, push]
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Unit tests
+        run: python tests/test_core.py
+      - name: End-to-end, screenshots, memory
+        run: python ci/run_ci.py
+        env: { SHOTS: shots }
+      - name: Runner info
+        if: always()
+        shell: pwsh
+        run: |
+          "$((Get-CimInstance Win32_OperatingSystem).Caption) | RAM total MB: $([math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1MB))" | Tee-Object shots/runner.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: sanad-shots, path: shots }
