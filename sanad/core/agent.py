@@ -33,6 +33,40 @@ class Agent:
             p["model"] = st["model"]
         return p
 
+    def _model_hint(self, prov, e):
+        if not provider.is_model_missing(e):
+            return str(e)
+        try:
+            ids = provider.list_models(prov)[:10]
+        except Exception:
+            ids = []
+        return f"{e} | model '{prov.get('model')}'" + (f" | available: {', '.join(ids)}" if ids else "")
+
+    def _recover_model(self, prov, e, st, msgs, specs, on_token, emit):
+        """Model gone (404): ask the provider for its model list, switch to an available flash model
+        (Gemini style), remember it, retry once. Returns the reply message or None."""
+        if not provider.is_model_missing(e) or prov.get("_retried"):
+            return None
+        prov["_retried"] = True
+        try:
+            new = provider.pick_flash(provider.list_models(prov))
+        except Exception:
+            return None
+        if not new or new == prov["model"]:
+            return None
+        old, prov["model"] = prov["model"], new
+        if not st.get("model"):  # saved globally unless this environment pins its own model
+            cfg = config.load()
+            cfg["providers"].setdefault(prov["name"], {})["model"] = new
+            config.save(cfg)
+        emit("notice", {"text": f"model {old} unavailable, using {new}"})
+        try:
+            m = provider.chat(prov, msgs, specs, on_token=(lambda x: emit("token", {"text": x})) if on_token else None)
+        except provider.ProviderError:
+            return None
+        m["content"] = (m.get("content") or "") if m.get("tool_calls") else f"({i18n.t(self.lang, 'model_switched', old=old, new=new)})\n" + (m.get("content") or "")
+        return m
+
     def system_prompt(self, st):
         parts = [SYSTEM.get(self.lang, SYSTEM["en"]), st.get("system_prompt", "")]
         with self.env.db() as c:
@@ -61,8 +95,10 @@ class Agent:
             try:
                 m = provider.chat(prov, msgs, specs, on_token=(lambda x: emit("token", {"text": x})) if on_token else None)
             except provider.ProviderError as e:
-                answer = i18n.t(self.lang, "provider_error", err=str(e))
-                break
+                m = self._recover_model(prov, e, st, msgs, specs, on_token, emit)
+                if m is None:
+                    answer = i18n.t(self.lang, "provider_error", err=self._model_hint(prov, e))
+                    break
             calls = m.get("tool_calls") or []
             content = m.get("content") or ""
             if not calls:

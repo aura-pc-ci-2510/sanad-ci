@@ -18,8 +18,28 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def do_GET(self):
+        if self.path.rstrip("/").endswith("/models"):
+            ids = ["models/gemini-3.0-flash-lite", "models/gemini-2.5-pro", "models/gemini-3.0-flash-preview-05",
+                   "models/gemini-2.9-flash", "models/gemini-2.9-flash-image", "models/text-embedding-9", "models/gemini-3.1-flash-live"]
+            out = json.dumps({"data": [{"id": i} for i in ids]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+        else:
+            self.send_response(404)
+            self.end_headers()
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if body.get("model") == "gone-model":
+            out = b'{"error":{"code":404,"message":"models/gone-model is no longer available to new users"}}'
+            self.send_response(404)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
         msgs = body["messages"]
         last = msgs[-1]
         if last["role"] == "tool":

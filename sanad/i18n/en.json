@@ -64,5 +64,6 @@
   "welcome_h2": "How can I help today?",
   "chip1": "Write me a short report as a Word file",
   "chip2": "Search the web and summarise today's tech news",
-  "chip3": "Remind me every 30 minutes to drink water"
+  "chip3": "Remind me every 30 minutes to drink water",
+  "model_switched": "Model {old} is no longer available, using {new}"
 }

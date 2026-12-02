@@ -5,7 +5,9 @@ import urllib.error
 
 
 class ProviderError(Exception):
-    pass
+    def __init__(self, msg, status=0):
+        super().__init__(msg)
+        self.status = status
 
 
 def chat(p: dict, messages, tools=None, timeout=120, on_token=None):
@@ -27,7 +29,7 @@ def chat(p: dict, messages, tools=None, timeout=120, on_token=None):
                 return _read_stream(r, on_token)
             data = json.loads(r.read())
     except urllib.error.HTTPError as e:
-        raise ProviderError(f"HTTP {e.code}: {e.read()[:300].decode('utf-8','replace')}")
+        raise ProviderError(f"HTTP {e.code}: {e.read()[:300].decode('utf-8','replace')}", e.code)
     except Exception as e:
         raise ProviderError(str(e))
     try:
@@ -63,3 +65,37 @@ def _read_stream(r, on_token):
     if calls:
         msg["tool_calls"] = [calls[k] for k in sorted(calls)]
     return msg
+
+
+def list_models(p: dict, timeout=15):
+    """Model ids from the provider's OpenAI-style /models endpoint ('models/' prefix removed)."""
+    req = urllib.request.Request(p["base_url"].rstrip("/") + "/models",
+                                 headers={"Authorization": "Bearer " + p["api_key"]} if p.get("api_key") else {})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.loads(r.read())
+    out = []
+    for m in data.get("data") or data.get("models") or []:
+        i = m.get("id") or m.get("name") or ""
+        out.append(i[7:] if i.startswith("models/") else i)
+    return [i for i in out if i]
+
+
+_SKIP = ("lite", "image", "tts", "live", "audio", "embed", "thinking", "exp", "vision", "robotics", "computer")
+
+
+def pick_flash(ids):
+    """Best general 'flash' text model: stable (no preview/exp) before preview, then highest version."""
+    import re
+
+    def ver(i):
+        m = re.search(r"(\d+(?:\.\d+)?)", i)
+        return float(m.group(1)) if m else 0.0
+    c = [i for i in ids if "flash" in i and not any(k in i for k in _SKIP)]
+    if not c:
+        return None
+    return sorted(c, key=lambda i: (("preview" not in i), ver(i), "latest" in i, -len(i)), reverse=True)[0]
+
+
+def is_model_missing(e: "ProviderError") -> bool:
+    t = str(e).lower()
+    return e.status == 404 or (e.status in (400, 410) and any(k in t for k in ("no longer available", "not found", "does not exist", "not supported")))

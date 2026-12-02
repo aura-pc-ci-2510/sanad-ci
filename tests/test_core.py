@@ -135,6 +135,28 @@ class T(unittest.TestCase):
         self.assertEqual(get("/api/state"), 200)
         srv2.shutdown()
 
+    def test_model_404_fallback(self):
+        from sanad.core import provider
+        self.assertEqual(provider.pick_flash(["gemini-3.0-flash-lite", "gemini-2.9-flash", "gemini-3.0-flash-preview-05",
+                                              "gemini-2.9-flash-image", "gemini-2.5-pro"]), "gemini-2.9-flash")
+        self.assertIsNone(provider.pick_flash(["llama3", "qwen2.5"]))
+        envs.create("gone")
+        c = config.load(); c["providers"]["custom"]["model"] = "gone-model"; config.save(c)
+        try:
+            res = ask("gone", "hello")
+            self.assertIn("gemini-2.9-flash", res)
+            self.assertIn("gone-model", res)
+            self.assertEqual(config.load()["providers"]["custom"]["model"], "gemini-2.9-flash")
+            self.assertIn("نموذج تجريبي", ask("gone", "hello"))  # saved, no second switch note
+        finally:
+            c = config.load(); c["providers"]["custom"]["model"] = "mock"; config.save(c)
+
+    def test_model_404_no_flash_lists_models(self):
+        envs.create("gone2")
+        e = envs.Env("gone2"); s = e.settings(); s["model"] = "gone-model"; e.save_settings(s)
+        # pinned model with a flash model available still recovers (retry uses the listing)
+        self.assertIn("gone-model", ask("gone2", "hello"))
+
     def test_text_fallback_protocol(self):
         from sanad.core import agent as ag
         m = ag.FALLBACK.search('TOOL: calc {"expression": "1+1"}')

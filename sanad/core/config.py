@@ -10,7 +10,7 @@ DEFAULT = {
     "providers": {
         "ollama": {"base_url": "http://localhost:11434/v1", "model": "qwen2.5:3b", "api_key": "", "api_key_env": ""},
         "gemini": {"base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-                   "model": "gemini-2.0-flash", "api_key": "", "api_key_env": "GEMINI_API_KEY"},
+                   "model": "gemini-flash-latest", "api_key": "", "api_key_env": "GEMINI_API_KEY"},
         "custom": {"base_url": "", "model": "", "api_key": "", "api_key_env": "SANAD_API_KEY"},
     },
 }
